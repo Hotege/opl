@@ -25,8 +25,8 @@ protected:
      * (without calling scan). The CODES macro is the absolute path of the
      * samples directory, injected by tests/CMakeLists.txt.
      *
-     * Note: a failing ASSERT_* only returns from load(). It does not abort
-     * the calling test, and L is still nullptr in that case.
+     * Note: a failing ASSERT_* only returns from load(), leaving L as nullptr.
+     * Call it through ASSERT_NO_FATAL_FAILURE so that the test stops as well.
      */
     void load(const std::string& filename) {
         namespace fs = std::filesystem;
@@ -54,7 +54,7 @@ protected:
 
 // Basic assignments: integer, decimal, decimal starting with a dot, boolean, string.
 TEST_F(oplLexerTest, assign) {
-    load("assign.opl");
+    ASSERT_NO_FATAL_FAILURE(load("assign.opl"));
     // Size with LF line endings; load() normalizes CRLF to LF.
     EXPECT_EQ(L->source_size(), 50);
     L->scan();
@@ -65,7 +65,7 @@ TEST_F(oplLexerTest, assign) {
 // A fuller sample: conditionals, loops, a function, the various operators and
 // compound assignments, member access and subscripting.
 TEST_F(oplLexerTest, assign_full) {
-    load("assign_full.opl");
+    ASSERT_NO_FATAL_FAILURE(load("assign_full.opl"));
     // Size with LF line endings; load() normalizes CRLF to LF.
     EXPECT_EQ(L->source_size(), 617);
     L->scan();
