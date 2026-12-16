@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 #include <opl/lexer.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -42,7 +43,11 @@ protected:
         // One extra zero-initialized byte acts as the C string terminator.
         std::vector<char> buffer((size_t)size + 1, 0);
         file.read(buffer.data(), buffer.size());
-        L = std::make_shared<opl::lexer>(buffer.data());
+        // Git checks the samples out with LF or CRLF depending on the platform
+        // and settings. Drop the CRs, so source_size() is the same everywhere.
+        std::string source(buffer.data());
+        source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
+        L = std::make_shared<opl::lexer>(source.c_str());
         ASSERT_TRUE(L);
     }
 };
@@ -50,8 +55,8 @@ protected:
 // Basic assignments: integer, decimal, decimal starting with a dot, boolean, string.
 TEST_F(oplLexerTest, assign) {
     load("assign.opl");
-    // 56 is the file size with CRLF line endings (it is 50 with LF).
-    EXPECT_EQ(L->source_size(), 56);
+    // Size with LF line endings; load() normalizes CRLF to LF.
+    EXPECT_EQ(L->source_size(), 50);
     L->scan();
     // 5 assignments x 3 tokens each, plus the trailing _eof.
     EXPECT_EQ(L->token_count(), 16);
@@ -61,8 +66,8 @@ TEST_F(oplLexerTest, assign) {
 // compound assignments, member access and subscripting.
 TEST_F(oplLexerTest, assign_full) {
     load("assign_full.opl");
-    // 676 is the file size with CRLF line endings (it is 613 with LF).
-    EXPECT_EQ(L->source_size(), 676);
+    // Size with LF line endings; load() normalizes CRLF to LF.
+    EXPECT_EQ(L->source_size(), 613);
     L->scan();
     // Total token count, including the trailing _eof.
     EXPECT_EQ(L->token_count(), 217);
