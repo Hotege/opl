@@ -17,6 +17,8 @@
 #ifndef _OPL_CONFIG_
 #define _OPL_CONFIG_
 
+#include <cstddef>  // size_t, used by the public headers
+
 #if defined(_WIN32)
     // Windows: DLL symbols must be explicitly exported or imported.
     #if defined(OPL_BUILD_SHARED)
