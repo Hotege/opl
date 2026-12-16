@@ -67,7 +67,7 @@ TEST_F(oplLexerTest, assign) {
 TEST_F(oplLexerTest, assign_full) {
     load("assign_full.opl");
     // Size with LF line endings; load() normalizes CRLF to LF.
-    EXPECT_EQ(L->source_size(), 613);
+    EXPECT_EQ(L->source_size(), 617);
     L->scan();
     // Total token count, including the trailing _eof.
     EXPECT_EQ(L->token_count(), 217);

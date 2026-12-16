@@ -24,7 +24,7 @@ while a >= 190
     a -= 1
 end
 
-func my_f(x, y)
+function my_f(x, y)
     if x != 10
         return -250
     end
