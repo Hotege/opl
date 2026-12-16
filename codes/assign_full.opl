@@ -1,0 +1,63 @@
+
+a = 200
+b = 3.14
+bb = .8964
+c = true
+s = "hello"
+
+if a == 200
+    a += 1
+end
+
+if b < 0
+    a += 10
+else
+    a = a - 1
+end
+
+while a >= 190
+    if a > 196
+        continue
+    else if a <= 194
+        break
+    end
+    a -= 1
+end
+
+func my_f(x, y)
+    if x != 10
+        return -250
+    end
+    return 188 + y
+end
+
+d = 2 * my_f(0, 0)
+e = my_f(10, 4) / 2
+a *= 2
+b /= 2
+
+f = a > 0 && b > 2
+g = a > 0 || b > 2
+h = !(a > 0)
+i = 2 & 3
+j = 2 | 3
+k = 2 ^ 3
+l = ~2
+f &&= g
+g ||= h
+i &= j
+j |= k
+k ^= l
+m = i << 2
+n = j >> 1
+m <<= 1
+n >>= 1
+o = 2 ** 4
+o **= 3
+p = o // 13
+p //= 13
+q = p % 13
+q %= 5
+
+n = s.size()
+ch = s[0] 

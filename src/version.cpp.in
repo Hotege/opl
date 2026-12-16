@@ -1,0 +1,20 @@
+
+#include <opl/opl.h>
+
+namespace opl {
+    const char* version(void) {
+        return "@PROJECT_VERSION@";
+    }
+
+    int version_major(void) {
+        return @PROJECT_VERSION_MAJOR@;
+    }
+
+    int version_minor(void) {
+        return @PROJECT_VERSION_MINOR@;
+    }
+
+    int version_patch(void) {
+        return @PROJECT_VERSION_PATCH@;
+    }
+}

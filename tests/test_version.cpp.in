@@ -1,0 +1,10 @@
+
+#include <gtest/gtest.h>
+#include <opl/opl.h>
+
+TEST(oplVersionTest, Version) {
+    EXPECT_STREQ(opl::version(), "@PROJECT_VERSION@");
+    EXPECT_EQ(opl::version_major(), @PROJECT_VERSION_MAJOR@);
+    EXPECT_EQ(opl::version_minor(), @PROJECT_VERSION_MINOR@);
+    EXPECT_EQ(opl::version_patch(), @PROJECT_VERSION_PATCH@);
+}
