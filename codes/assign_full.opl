@@ -1,11 +1,12 @@
-
-a = 200
+# A full-line comment at the top of the file.
+a = 200  # a trailing comment
 b = 3.14
 bb = .8964
 c = true
-s = "hello"
+s = "hello # world"  # a # inside a string is not a comment
 
 if a == 200
+    # an indented comment inside a block
     a += 1
 end
 
@@ -24,6 +25,7 @@ while a >= 190
     a -= 1
 end
 
+# Code in a comment produces no tokens: if x == "1 end
 function my_f(x, y)
     if x != 10
         return -250
@@ -60,4 +62,4 @@ q = p % 13
 q %= 5
 
 n = s.size()
-ch = s[0] 
+ch = s[0]  # a comment on the last line

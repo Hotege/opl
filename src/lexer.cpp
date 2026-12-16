@@ -6,7 +6,8 @@
  * character:
  *
  *   whitespace                -> skipped (newlines included, no token produced)
- *   letter or _               -> scan_identifier()  identifier or keyword
+ *   #                         -> skip_comment()     single-line comment, no token produced
+ *   letter or _              -> scan_identifier()  identifier or keyword
  *   digit, or . then a digit  -> scan_number()      numeric literal
  *   " or '                    -> scan_string()      string literal
  *   anything else             -> scan_operator()    operators, brackets, punctuation
@@ -87,6 +88,16 @@ namespace opl {
             { "return",   ltt::_return },
             { "end",      ltt::_end },
         };
+        // Skips a single-line comment: from # up to, but not including, the
+        // line break. Produces no token.
+        static void skip_comment(_lexer* lex) {
+            const size_t N = lex->source.size();
+            while (lex->pos < N &&
+                lex->source[lex->pos] != '\n' &&
+                lex->source[lex->pos] != '\r') {
+                lex->pos++;
+            }
+        }
         // Scans an identifier or keyword: [A-Za-z_][A-Za-z0-9_]*
         static void scan_identifier(_lexer* lex) {
             size_t start = lex->pos;
@@ -411,6 +422,10 @@ namespace opl {
             char ch = impl->source[impl->pos];
             if (check_space(ch)) {
                 impl->pos++;
+                continue;
+            }
+            if (ch == '#') {
+                skip_comment(impl);
                 continue;
             }
             if (check_alpha(ch)) {

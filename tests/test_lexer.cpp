@@ -63,12 +63,14 @@ TEST_F(oplLexerTest, assign) {
 }
 
 // A fuller sample: conditionals, loops, a function, the various operators and
-// compound assignments, member access and subscripting.
+// compound assignments, member access, subscripting and # comments (including
+// a # inside a string, which does not start a comment).
 TEST_F(oplLexerTest, assign_full) {
     ASSERT_NO_FATAL_FAILURE(load("assign_full.opl"));
     // Size with LF line endings; load() normalizes CRLF to LF.
-    EXPECT_EQ(L->source_size(), 617);
+    EXPECT_EQ(L->source_size(), 857);
     L->scan();
-    // Total token count, including the trailing _eof.
+    EXPECT_FALSE(L->has_error()) << L->error_message();
+    // Total token count, including the trailing _eof. Comments produce no tokens.
     EXPECT_EQ(L->token_count(), 217);
 }
