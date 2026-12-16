@@ -1,19 +1,34 @@
+/*
+ * Template for the implementation of the version queries declared in opl/opl.h.
+ *
+ * configure_file processes this at CMake configure time: the version
+ * placeholders below are replaced with the version declared by project() in
+ * the root CMakeLists.txt, producing <build>/src/configure/version.cpp, which
+ * is compiled into the opl library.
+ *
+ * To change the version number, edit the root CMakeLists.txt, not this file
+ * or the generated one.
+ */
 
 #include <opl/opl.h>
 
 namespace opl {
+    // Full version string, in major.minor.patch format.
     const char* version(void) {
         return "@PROJECT_VERSION@";
     }
 
+    // Major version number.
     int version_major(void) {
         return @PROJECT_VERSION_MAJOR@;
     }
 
+    // Minor version number.
     int version_minor(void) {
         return @PROJECT_VERSION_MINOR@;
     }
 
+    // Patch version number.
     int version_patch(void) {
         return @PROJECT_VERSION_PATCH@;
     }

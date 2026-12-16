@@ -1,7 +1,16 @@
+/*
+ * Template for the unit test of the version queries.
+ *
+ * As in src/version.cpp.in, the expected values are filled in from the
+ * project() version by configure_file at CMake configure time, so this test
+ * needs no manual change when the version is bumped.
+ */
 
 #include <gtest/gtest.h>
 #include <opl/opl.h>
 
+// Checks that the version string and its major / minor / patch components
+// all match the version declared in CMake.
 TEST(oplVersionTest, Version) {
     EXPECT_STREQ(opl::version(), "@PROJECT_VERSION@");
     EXPECT_EQ(opl::version_major(), @PROJECT_VERSION_MAJOR@);

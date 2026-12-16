@@ -1,3 +1,10 @@
+/**
+ * @file test_lexer.cpp
+ * @brief Unit tests for the lexer.
+ *
+ * Loads the .opl sample files from codes/, runs the lexer on them, and checks
+ * the source size in bytes and the total number of tokens produced.
+ */
 
 #include <gtest/gtest.h>
 #include <opl/lexer.h>
@@ -7,20 +14,32 @@
 #include <string>
 #include <vector>
 
+// Test fixture holding the shared "create a lexer from a sample file" logic.
 class oplLexerTest : public testing::Test {
 protected:
-    std::shared_ptr<opl::lexer> L = nullptr;
+    std::shared_ptr<opl::lexer> L = nullptr;    // lexer under test, created by load()
 protected:
+    /**
+     * Reads the given file from codes/ and constructs L from its contents
+     * (without calling scan). The CODES macro is the absolute path of the
+     * samples directory, injected by tests/CMakeLists.txt.
+     *
+     * Note: a failing ASSERT_* only returns from load(). It does not abort
+     * the calling test, and L is still nullptr in that case.
+     */
     void load(const std::string& filename) {
         namespace fs = std::filesystem;
         fs::path P(CODES);
         P = P / filename;
         ASSERT_TRUE(fs::exists(P));
+        // Binary mode, so the bytes match the file on disk (no newline translation).
         std::ifstream file(P, std::ios::binary);
+        // Seek to the end to get the file size, then back to the start to read.
         file.seekg(0, std::ios::end);
         const auto size = file.tellg();
         file.seekg(0, std::ios::beg);
         ASSERT_GT(size, 0);
+        // One extra zero-initialized byte acts as the C string terminator.
         std::vector<char> buffer((size_t)size + 1, 0);
         file.read(buffer.data(), buffer.size());
         L = std::make_shared<opl::lexer>(buffer.data());
@@ -28,16 +47,23 @@ protected:
     }
 };
 
+// Basic assignments: integer, decimal, decimal starting with a dot, boolean, string.
 TEST_F(oplLexerTest, assign) {
     load("assign.opl");
+    // 56 is the file size with CRLF line endings (it is 50 with LF).
     EXPECT_EQ(L->source_size(), 56);
     L->scan();
+    // 5 assignments x 3 tokens each, plus the trailing _eof.
     EXPECT_EQ(L->token_count(), 16);
 }
 
+// A fuller sample: conditionals, loops, a function, the various operators and
+// compound assignments, member access and subscripting.
 TEST_F(oplLexerTest, assign_full) {
     load("assign_full.opl");
+    // 676 is the file size with CRLF line endings (it is 613 with LF).
     EXPECT_EQ(L->source_size(), 676);
     L->scan();
+    // Total token count, including the trailing _eof.
     EXPECT_EQ(L->token_count(), 217);
 }

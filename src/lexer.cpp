@@ -1,3 +1,21 @@
+/**
+ * @file lexer.cpp
+ * @brief Lexer implementation.
+ *
+ * A hand-written single-pass scanner. lexer::scan() dispatches on the current
+ * character:
+ *
+ *   whitespace                -> skipped (newlines included, no token produced)
+ *   letter or _               -> scan_identifier()  identifier or keyword
+ *   digit, or . then a digit  -> scan_number()      numeric literal
+ *   " or '                    -> scan_string()      string literal
+ *   anything else             -> scan_operator()    operators, brackets, punctuation
+ *
+ * The four scan_xxx() functions share one contract:
+ *   - on entry, pos points at the first character of the token
+ *   - on return, pos points at the first character after the token
+ *   - exactly one token is produced, even if an error was found
+ */
 
 #include <opl/lexer.h>
 
@@ -8,31 +26,40 @@
 #include <cstring>
 
 namespace opl {
+    // Internal state of the lexer (the pimpl implementation class).
     class _lexer {
     public:
-        std::string source;
-        std::vector<lexer::token> tokens;
-        size_t pos = 0;
-        std::string error;
-        size_t error_pos = 0;
+        std::string source;                 // copy of the source code
+        std::vector<lexer::token> tokens;   // tokens produced by the scan
+        size_t pos = 0;                     // current scan position (byte offset)
+        std::string error;                  // first error message; empty means no error
+        size_t error_pos = 0;               // byte offset of the first error
     public:
+        // A null src becomes empty source; std::string cannot be built from nullptr.
         explicit _lexer(const char* src) : source(src ? src : "") {
         }
     };
     namespace tools {
         using ltt = lexer::token_type;
+        // Character classification. The <cctype> functions require a value
+        // representable as unsigned char, and char may be signed (non-ASCII
+        // bytes would be negative), hence the casts.
         static bool check_space(char ch) {
             return std::isspace(static_cast<unsigned char>(ch)) != 0;
         }
+        // Valid as the first character of an identifier: letter or underscore.
         static bool check_alpha(char ch) {
             return std::isalpha(static_cast<unsigned char>(ch)) != 0 || ch == '_';
         }
         static bool check_digit(char ch) {
             return std::isdigit(static_cast<unsigned char>(ch)) != 0;
         }
+        // Valid inside an identifier: letter, underscore or digit.
         static bool check_alnum(char ch) {
             return check_alpha(ch) || check_digit(ch);
         }
+        // Records an error. Only the first one is kept, since later errors
+        // are often just a consequence of it.
         static void set_error(_lexer* lex, const char* message, size_t pos) {
             if (!lex->error.empty()) {
                 return;
@@ -40,9 +67,12 @@ namespace opl {
             lex->error = message;
             lex->error_pos = pos;
         }
+        // Appends a token covering [start, lex->pos). The length is computed
+        // from pos, so call this only after pos has moved past the whole token.
         static void push(_lexer* lex, ltt type, size_t start) {
             lex->tokens.push_back({ type, start, lex->pos - start });
         }
+        // Keyword table (case sensitive). Any word not listed here is a plain identifier.
         static const std::unordered_map<std::string, ltt>
         KEYWORDS = {
             { "true",     ltt::_t_flag },
@@ -57,8 +87,11 @@ namespace opl {
             { "return",   ltt::_return },
             { "end",      ltt::_end },
         };
+        // Scans an identifier or keyword: [A-Za-z_][A-Za-z0-9_]*
         static void scan_identifier(_lexer* lex) {
             size_t start = lex->pos;
+            // Read the longest whole word before the table lookup, so that
+            // iffy and end_1 are not mistaken for if and end.
             while (lex->pos < lex->source.size() &&
                 check_alnum(lex->source[lex->pos])) {
                 lex->pos++;
@@ -67,13 +100,23 @@ namespace opl {
             auto it = KEYWORDS.find(word);
             push(lex, it != KEYWORDS.end() ? it->second : ltt::_identifier, start);
         }
+        // Scans a numeric literal, which has three parts:
+        //   integer part   digits              may be empty, as in .5
+        //   fraction       . digits            optional; may have no digits, as in 1.
+        //   exponent       (e|E) [+|-] digits  optional; needs a digit once e/E appears
+        //
+        // A leading sign is not part of the number: -1 is _sub followed by _number.
+        // The character after the number is not checked: 123abc splits into
+        // 123 and abc, with no error.
         static void scan_number(_lexer* lex) {
             size_t start = lex->pos;
             const size_t N = lex->source.size();
+            // Integer part.
             while (lex->pos < N &&
                 check_digit(lex->source[lex->pos])) {
                 lex->pos++;
             }
+            // Fractional part.
             if (lex->pos < N &&
                 lex->source[lex->pos] == '.') {
                 lex->pos++;
@@ -82,9 +125,11 @@ namespace opl {
                     lex->pos++;
                 }
             }
+            // Exponent part.
             if (lex->pos < N &&
                 (lex->source[lex->pos] == 'e' ||
                  lex->source[lex->pos] == 'E')) {
+                // Remember where e/E is for error reporting, and step over it.
                 size_t exponent_pos = lex->pos++;
                 if (lex->pos < N &&
                     (lex->source[lex->pos] == '+' ||
@@ -96,32 +141,42 @@ namespace opl {
                     check_digit(lex->source[lex->pos])) {
                     lex->pos++;
                 }
+                // pos did not move: no digit follows e/E (and the sign), e.g. 1e, 1e+
                 if (digit_start == lex->pos) {
                     set_error(lex, "Invalid number exponent", exponent_pos);
                 }
             }
+            // A token is produced even for a bad exponent, so scanning can go on.
             push(lex, ltt::_number, start);
         }
+        // Scans a string literal. Double and single quotes are supported, the
+        // string must be closed by the same kind of quote, and it cannot span
+        // lines. Only finds the boundaries; escape sequences are not decoded.
         static void scan_string(_lexer* lex) {
             size_t start = lex->pos;
             const size_t N = lex->source.size();
+            // Remember the opening quote, so the ' in "it's" does not end the string.
             char quote = lex->source[lex->pos];
             lex->pos++;
             bool closed = false;
             while (lex->pos < N) {
                 char ch = lex->source[lex->pos];
+                // Newline before the closing quote: stop, leaving it out of the token.
                 if (ch == '\n' || ch == '\r') {
                     break;
                 }
                 lex->pos++;
                 if (ch == '\\') {
+                    // Backslash at the end of the source: nothing to escape.
                     if (lex->pos >= N) {
                         break;
                     }
+                    // Line continuation with a backslash is not supported.
                     if (lex->source[lex->pos] == '\n' ||
                         lex->source[lex->pos] == '\r') {
                         break;
                     }
+                    // Skip the escaped character too, so \" and \' do not close the string.
                     lex->pos++;
                     continue;
                 }
@@ -131,18 +186,25 @@ namespace opl {
                 }
             }
             if (!closed) {
+                // Point the error at the opening quote, to show which string is unclosed.
                 set_error(lex, "Unterminated string", start);
             }
             push(lex, ltt::_string, start);
         }
+        // Scans operators, brackets and punctuation, using longest match:
+        // for *, try **= first, then ** or *=, and only then * alone.
         static void scan_operator(_lexer* lex) {
             const size_t N = lex->source.size();
             size_t start = lex->pos;
             char ch = lex->source[lex->pos];
+            // One character of lookahead. At the end of the source it is '\0',
+            // which matches none of the comparisons below.
             char next = lex->pos + 1 < N ? lex->source[lex->pos + 1] : '\0';
+            // Consume the first character; 2- and 3-character operators
+            // advance further in their own branches.
             lex->pos++;
             switch (ch) {
-            case '+':
+            case '+': // + or +=
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_s_add, start);
@@ -150,7 +212,7 @@ namespace opl {
                     push(lex, ltt::_add, start);
                 }
                 break;
-            case '-':
+            case '-': // - or -=
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_s_sub, start);
@@ -158,9 +220,10 @@ namespace opl {
                     push(lex, ltt::_sub, start);
                 }
                 break;
-            case '*':
+            case '*': // *, *=, **, **=
                 if (next == '*') {
                     lex->pos++;
+                    // Got **; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_pow, start);
@@ -174,9 +237,10 @@ namespace opl {
                     push(lex, ltt::_mul, start);
                 }
                 break;
-            case '/':
+            case '/': // /, /=, //, //= (// is integer division, not a comment)
                 if (next == '/') {
                     lex->pos++;
+                    // Got //; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_i_div, start);
@@ -190,7 +254,7 @@ namespace opl {
                     push(lex, ltt::_div, start);
                 }
                 break;
-            case '%':
+            case '%': // % or %=
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_s_mod, start);
@@ -198,7 +262,7 @@ namespace opl {
                     push(lex, ltt::_mod, start);
                 }
                 break;
-            case '=':
+            case '=': // = or ==
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_eq, start);
@@ -206,7 +270,7 @@ namespace opl {
                     push(lex, ltt::_assign, start);
                 }
                 break;
-            case '!':
+            case '!': // ! or !=
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_ne, start);
@@ -214,9 +278,10 @@ namespace opl {
                     push(lex, ltt::_not, start);
                 }
                 break;
-            case '<':
+            case '<': // <, <=, <<, <<=
                 if (next == '<') {
                     lex->pos++;
+                    // Got <<; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_l_shift, start);
@@ -231,9 +296,10 @@ namespace opl {
                 }
                 break;
 
-            case '>':
+            case '>': // >, >=, >>, >>=
                 if (next == '>') {
                     lex->pos++;
+                    // Got >>; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_r_shift, start);
@@ -247,9 +313,10 @@ namespace opl {
                     push(lex, ltt::_gt, start);
                 }
                 break;
-            case '&':
+            case '&': // &, &=, &&, &&=
                 if (next == '&') {
                     lex->pos++;
+                    // Got &&; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_and, start);
@@ -264,9 +331,10 @@ namespace opl {
                 }
                 break;
 
-            case '|':
+            case '|': // |, |=, ||, ||=
                 if (next == '|') {
                     lex->pos++;
+                    // Got ||; check whether the third character is =.
                     if (lex->pos < N && lex->source[lex->pos] == '=') {
                         lex->pos++;
                         push(lex, ltt::_s_or, start);
@@ -281,7 +349,7 @@ namespace opl {
                 }
                 break;
 
-            case '^':
+            case '^': // ^ or ^=
                 if (next == '=') {
                     lex->pos++;
                     push(lex, ltt::_s_b_xor, start);
@@ -289,6 +357,7 @@ namespace opl {
                     push(lex, ltt::_b_xor, start);
                 }
                 break;
+            // The rest are single-character tokens and need no lookahead.
             case '~':
                 push(lex, ltt::_b_not, start);
                 break;
@@ -307,10 +376,11 @@ namespace opl {
             case ',':
                 push(lex, ltt::_comma, start);
                 break;
-            case '.':
+            case '.': // never followed by a digit here: scan() sends .5 to scan_number
                 push(lex, ltt::_dot, start);
                 break;
             default:
+                // Unrecognized: emit a one-byte unknown token, record an error, keep going.
                 push(lex, ltt::unknown, start);
                 set_error(lex, "Unexpected character", start);
                 break;
@@ -330,11 +400,13 @@ namespace opl {
     }
     void lexer::scan() {
         using namespace tools;
+        // Reset all scan state, so scan() can be called more than once.
         impl->tokens.clear();
         impl->pos = 0;
         impl->error.clear();
         impl->error_pos = 0;
         const size_t N = impl->source.size();
+        // Main loop: dispatch on the current character; the sub-scanners advance pos.
         while (impl->pos < N) {
             char ch = impl->source[impl->pos];
             if (check_space(ch)) {
@@ -345,6 +417,9 @@ namespace opl {
                 scan_identifier(impl);
                 continue;
             }
+            // A number may start with . (e.g. .8964), so look one character
+            // ahead to tell it apart from member access. This check must come
+            // before scan_operator, which would otherwise take the . as _dot.
             if (check_digit(ch) ||
                 (ch == '.' &&
                  impl->pos + 1 < N &&
@@ -358,6 +433,7 @@ namespace opl {
             }
             scan_operator(impl);
         }
+        // Append a zero-length _eof so the parser can detect the end of input.
         impl->tokens.push_back({ token_type::_eof, N, 0 });
     }
     size_t lexer::token_count() const {
