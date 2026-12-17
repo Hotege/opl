@@ -113,6 +113,8 @@ namespace opl {
             _r_paren,       // )    right parenthesis
             _l_backet,      // [    left square bracket
             _r_backet,      // ]    right square bracket
+            _l_brace,       // {
+            _r_brace,       // }
             _comma,         // ,    comma
             _dot,           // .    dot (member access)
         };
