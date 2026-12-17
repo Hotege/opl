@@ -3,7 +3,8 @@
  * @brief Unit tests for the lexer.
  *
  * Loads the .opl sample files from codes/, runs the lexer on them, and checks
- * the source size in bytes and the total number of tokens produced.
+ * the source size in bytes and the total number of tokens produced. Also
+ * checks newline_before on small inline sources.
  */
 
 #include <gtest/gtest.h>
@@ -73,4 +74,51 @@ TEST_F(oplLexerTest, assign_full) {
     EXPECT_FALSE(L->has_error()) << L->error_message();
     // Total token count, including the trailing _eof. Comments produce no tokens.
     EXPECT_EQ(L->token_count(), 217);
+}
+
+// Returns newline_before of every token in src (including _eof), as a string
+// with one '1' or '0' per token.
+static std::string newline_flags(const char* src) {
+    opl::lexer lex(src);
+    lex.scan();
+    std::string flags;
+    opl::lexer::token t;
+    for (size_t i = 0; lex.get_token(t, i); ++i) {
+        flags += t.newline_before ? '1' : '0';
+    }
+    return flags;
+}
+
+TEST(oplLexerNewlineTest, first_token) {
+    EXPECT_EQ(newline_flags(""), "1");
+    EXPECT_EQ(newline_flags("a"), "10");
+    EXPECT_EQ(newline_flags("   a"), "10");
+}
+
+TEST(oplLexerNewlineTest, line_breaks) {
+    EXPECT_EQ(newline_flags("a = 1"), "1000");
+    EXPECT_EQ(newline_flags("a\nb c"), "1100");
+    EXPECT_EQ(newline_flags("a\r\nb"), "110");
+    EXPECT_EQ(newline_flags("a\rb"), "110");
+    EXPECT_EQ(newline_flags("a\n\n  \nb"), "110");
+    EXPECT_EQ(newline_flags("a\n"), "11");
+}
+
+TEST(oplLexerNewlineTest, comments) {
+    // The line break that ends a comment still counts.
+    EXPECT_EQ(newline_flags("a # comment\nb"), "110");
+    EXPECT_EQ(newline_flags("a # comment"), "10");
+    // A # inside a string is not a comment.
+    EXPECT_EQ(newline_flags("a '#' b"), "1000");
+}
+
+TEST(oplLexerNewlineTest, rescan) {
+    opl::lexer lex("a b\n");
+    lex.scan();
+    lex.scan();
+    opl::lexer::token t;
+    ASSERT_TRUE(lex.get_token(t, 0));
+    EXPECT_TRUE(t.newline_before);
+    ASSERT_TRUE(lex.get_token(t, 1));
+    EXPECT_FALSE(t.newline_before);
 }

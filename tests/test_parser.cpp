@@ -1,0 +1,538 @@
+/**
+ * @file test_parser.cpp
+ * @brief Unit tests for the parser.
+ *
+ * Most tests parse a small piece of source, print the syntax tree as an
+ * S-expression and compare the text: "a = 1 + 2 * 3" prints as
+ * "(= a (+ 1 (* 2 3)))". Failures print as "error: <message> @<offset>".
+ */
+
+#include <gtest/gtest.h>
+#include <opl/parser.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+namespace {
+    using nt = opl::parser::node_type;
+
+    std::string dump(const opl::lexer& lex, const opl::parser& par, size_t id);
+
+    // The children of a node, each preceded by a space.
+    std::string dump_children(const opl::lexer& lex, const opl::parser& par, size_t id) {
+        opl::parser::node n{};
+        par.get_node(n, id);
+        std::string out;
+        for (size_t i = 0; i < n.child_count; ++i) {
+            size_t child = 0;
+            par.get_child(child, id, i);
+            out += " " + dump(lex, par, child);
+        }
+        return out;
+    }
+
+    std::string dump(const opl::lexer& lex, const opl::parser& par, size_t id) {
+        opl::parser::node n{};
+        par.get_node(n, id);
+        opl::lexer::token t{};
+        lex.get_token(t, n.token);
+        const std::string text(lex.source_data() + t.pos, t.len);
+        const std::string kids = dump_children(lex, par, id);
+        switch (n.type) {
+        case nt::literal:
+        case nt::name:      return text;
+        case nt::unary:
+        case nt::binary:
+        case nt::assign:    return "(" + text + kids + ")";
+        case nt::member:    return "(." + kids + " " + text + ")";
+        case nt::_function: return "(function " + text + kids + ")";
+        case nt::block:     return "(block" + kids + ")";
+        case nt::params:    return "(params" + kids + ")";
+        case nt::_if:       return "(if" + kids + ")";
+        case nt::_while:    return "(while" + kids + ")";
+        case nt::_break:    return "(break)";
+        case nt::_continue: return "(continue)";
+        case nt::_return:   return "(return" + kids + ")";
+        case nt::expr_stmt: return "(expr" + kids + ")";
+        case nt::call:      return "(call" + kids + ")";
+        case nt::index:     return "(index" + kids + ")";
+        }
+        return "?";
+    }
+
+    // Parses src and returns its top-level statements, separated by spaces,
+    // or the error.
+    std::string parse(const std::string& src) {
+        opl::lexer lex(src.c_str());
+        lex.scan();
+        opl::parser par(lex);
+        if (!par.parse()) {
+            return std::string("error: ") + par.error_message() +
+                " @" + std::to_string(par.error_position());
+        }
+        std::string out = dump_children(lex, par, par.root());
+        return out.empty() ? out : out.substr(1);
+    }
+
+    // Parses a single expression and returns its tree.
+    std::string expr(const std::string& src) {
+        const std::string prefix = "(= r ";
+        const std::string out = parse("r = " + src);
+        if (out.compare(0, prefix.size(), prefix) != 0) {
+            return out;
+        }
+        return out.substr(prefix.size(), out.size() - prefix.size() - 1);
+    }
+
+    // Reads a sample from codes/, with CRLF normalized to LF.
+    std::string sample(const std::string& filename) {
+        std::ifstream file(std::filesystem::path(CODES) / filename, std::ios::binary);
+        EXPECT_TRUE(file.is_open()) << filename;
+        std::string source{ std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+        source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
+        return source;
+    }
+
+    std::string repeat(const std::string& s, size_t times) {
+        std::string out;
+        for (size_t i = 0; i < times; ++i) {
+            out += s;
+        }
+        return out;
+    }
+}
+
+// ---- Expressions ----
+
+TEST(oplParserTest, literals_and_names) {
+    EXPECT_EQ(expr("200"), "200");
+    EXPECT_EQ(expr(".8964"), ".8964");
+    EXPECT_EQ(expr("1e-3"), "1e-3");
+    EXPECT_EQ(expr("'hi'"), "'hi'");
+    EXPECT_EQ(expr("true"), "true");
+    EXPECT_EQ(expr("false"), "false");
+    EXPECT_EQ(expr("x_1"), "x_1");
+}
+
+TEST(oplParserTest, precedence) {
+    EXPECT_EQ(expr("1 + 2 * 3"), "(+ 1 (* 2 3))");
+    EXPECT_EQ(expr("1 * 2 + 3"), "(+ (* 1 2) 3)");
+    EXPECT_EQ(expr("1 << 2 + 3"), "(<< 1 (+ 2 3))");
+    EXPECT_EQ(expr("a & b << c"), "(& a (<< b c))");
+    EXPECT_EQ(expr("a ^ b & c"), "(^ a (& b c))");
+    EXPECT_EQ(expr("a | b ^ c"), "(| a (^ b c))");
+    EXPECT_EQ(expr("a & 1 == 0"), "(== (& a 1) 0)");
+    EXPECT_EQ(expr("a == b < c"), "(== a (< b c))");
+    EXPECT_EQ(expr("a && b == c"), "(&& a (== b c))");
+    EXPECT_EQ(expr("a || b && c"), "(|| a (&& b c))");
+}
+
+TEST(oplParserTest, associativity) {
+    EXPECT_EQ(expr("1 - 2 - 3"), "(- (- 1 2) 3)");
+    EXPECT_EQ(expr("8 / 4 // 2 % 3"), "(% (// (/ 8 4) 2) 3)");
+    EXPECT_EQ(expr("a >> 1 << 2"), "(<< (>> a 1) 2)");
+    EXPECT_EQ(expr("a && b && c"), "(&& (&& a b) c)");
+    EXPECT_EQ(expr("a || b || c"), "(|| (|| a b) c)");
+    EXPECT_EQ(expr("2 ** 3 ** 2"), "(** 2 (** 3 2))");
+}
+
+TEST(oplParserTest, unary) {
+    EXPECT_EQ(expr("-250"), "(- 250)");
+    EXPECT_EQ(expr("!a"), "(! a)");
+    EXPECT_EQ(expr("~2"), "(~ 2)");
+    EXPECT_EQ(expr("!-~a"), "(! (- (~ a)))");
+    EXPECT_EQ(expr("-a * b"), "(* (- a) b)");
+    EXPECT_EQ(expr("a - -b"), "(- a (- b))");
+    EXPECT_EQ(expr("-2 ** 2"), "(- (** 2 2))");
+    EXPECT_EQ(expr("2 ** -1"), "(** 2 (- 1))");
+    EXPECT_EQ(expr("2 ** -1 * 3"), "(* (** 2 (- 1)) 3)");
+}
+
+TEST(oplParserTest, parentheses) {
+    EXPECT_EQ(expr("(1 + 2) * 3"), "(* (+ 1 2) 3)");
+    EXPECT_EQ(expr("((a))"), "a");
+    EXPECT_EQ(expr("(-2) ** 2"), "(** (- 2) 2)");
+}
+
+TEST(oplParserTest, postfix) {
+    EXPECT_EQ(expr("f()"), "(call f)");
+    EXPECT_EQ(expr("f(1, x + 1)"), "(call f 1 (+ x 1))");
+    EXPECT_EQ(expr("s[0]"), "(index s 0)");
+    EXPECT_EQ(expr("a.b.c"), "(. (. a b) c)");
+    EXPECT_EQ(expr("s.size()"), "(call (. s size))");
+    EXPECT_EQ(expr("a[0](1).b"), "(. (call (index a 0) 1) b)");
+    EXPECT_EQ(expr("-s[0]"), "(- (index s 0))");
+    EXPECT_EQ(expr("f()[0] ** 2"), "(** (index (call f) 0) 2)");
+}
+
+TEST(oplParserTest, comparisons_cannot_be_chained) {
+    EXPECT_EQ(parse("a < b < c"), "error: Comparison operators cannot be chained @6");
+    EXPECT_EQ(parse("a < b >= c"), "error: Comparison operators cannot be chained @6");
+    EXPECT_EQ(parse("a == b != c"), "error: Comparison operators cannot be chained @7");
+    EXPECT_EQ(parse("a == b < c == d"), "error: Comparison operators cannot be chained @11");
+    EXPECT_EQ(parse("a < b + 1 < c"), "error: Comparison operators cannot be chained @10");
+    EXPECT_EQ(parse("f(a < b < c)"), "error: Comparison operators cannot be chained @8");
+}
+
+TEST(oplParserTest, comparisons_that_are_not_chains) {
+    EXPECT_EQ(expr("(a < b) < c"), "(< (< a b) c)");
+    EXPECT_EQ(expr("a < (b < c)"), "(< a (< b c))");
+    EXPECT_EQ(expr("a < b == c < d"), "(== (< a b) (< c d))");
+    EXPECT_EQ(expr("a < b && b < c"), "(&& (< a b) (< b c))");
+    EXPECT_EQ(expr("a == b || b == c"), "(|| (== a b) (== b c))");
+}
+
+// ---- Assignments ----
+
+TEST(oplParserTest, assignment_operators) {
+    for (const char* op : { "=", "+=", "-=", "*=", "/=", "%=", "**=", "//=",
+                            "&&=", "||=", "&=", "|=", "^=", "<<=", ">>=" }) {
+        EXPECT_EQ(parse(std::string("a ") + op + " 1"), std::string("(") + op + " a 1)");
+    }
+}
+
+TEST(oplParserTest, assignment_targets) {
+    EXPECT_EQ(parse("a[0] = 1"), "(= (index a 0) 1)");
+    EXPECT_EQ(parse("a.b += 1"), "(+= (. a b) 1)");
+    EXPECT_EQ(parse("f().x = 1"), "(= (. (call f) x) 1)");
+    EXPECT_EQ(parse("1 = 2"), "error: Invalid assignment target @0");
+    EXPECT_EQ(parse("f() = 1"), "error: Invalid assignment target @0");
+    EXPECT_EQ(parse("a + b = 1"), "error: Invalid assignment target @0");
+    EXPECT_EQ(parse("-a = 1"), "error: Invalid assignment target @0");
+}
+
+TEST(oplParserTest, assignment_is_not_an_expression) {
+    EXPECT_EQ(parse("a = b = 1"), "error: Assignment cannot be used as an expression @6");
+    EXPECT_EQ(parse("if a = 1\nend"), "error: Assignment cannot be used as an expression @5");
+}
+
+// ---- Control flow ----
+
+TEST(oplParserTest, if_statement) {
+    EXPECT_EQ(parse("if a\n x = 1\nend"), "(if a (block (= x 1)))");
+    EXPECT_EQ(parse("if a\nend"), "(if a (block))");
+    EXPECT_EQ(parse("if a\n x = 1\nelse\n x = 2\nend"),
+              "(if a (block (= x 1)) (block (= x 2)))");
+}
+
+TEST(oplParserTest, else_if_on_one_line_shares_the_end) {
+    EXPECT_EQ(parse("if a\n x = 1\nelse if b\n x = 2\nend"),
+              "(if a (block (= x 1)) b (block (= x 2)))");
+    EXPECT_EQ(parse("if a\nelse if b\nelse if c\nelse\nend"),
+              "(if a (block) b (block) c (block) (block))");
+}
+
+TEST(oplParserTest, if_on_the_line_after_else_is_nested) {
+    EXPECT_EQ(parse("if a\n x = 1\nelse\n if b\n  x = 2\n end\nend"),
+              "(if a (block (= x 1)) (block (if b (block (= x 2)))))");
+    // With only one end, the outer if is left unclosed.
+    EXPECT_EQ(parse("if a\n x = 1\nelse\n if b\n  x = 2\nend"),
+              "error: Expected 'end' to close 'if' @0");
+}
+
+TEST(oplParserTest, while_statement) {
+    EXPECT_EQ(parse("while a\n a -= 1\nend"), "(while a (block (-= a 1)))");
+    EXPECT_EQ(parse("while a\n if b\n  break\n end\n continue\nend"),
+              "(while a (block (if b (block (break))) (continue)))");
+}
+
+TEST(oplParserTest, function_statement) {
+    EXPECT_EQ(parse("function f()\nend"), "(function f (params) (block))");
+    EXPECT_EQ(parse("function f(x, y)\n return x + y\nend"),
+              "(function f (params x y) (block (return (+ x y))))");
+    EXPECT_EQ(parse("function f()\n function g()\n end\nend"),
+              "(function f (params) (block (function g (params) (block))))");
+}
+
+TEST(oplParserTest, return_value_must_start_on_the_same_line) {
+    // The 1 is not taken as the value, so it is a statement after the return.
+    EXPECT_EQ(parse("function f()\n return\n 1\nend"),
+              "error: 'return' must be the last statement in a block @22");
+    EXPECT_EQ(parse("function f()\n return\nend"),
+              "(function f (params) (block (return)))");
+    EXPECT_EQ(parse("function f()\n return end"),
+              "(function f (params) (block (return)))");
+}
+
+TEST(oplParserTest, return_must_be_the_last_statement_in_a_block) {
+    // Each source is split right before the statement that follows the return,
+    // which is where the error is expected.
+    const char* cases[][2] = {
+        { "function g(x)\n return\n    ",           "f(x)\nend" },
+        { "function g()\n return\n    ",            "a + b\nend" },
+        { "function g()\n return 1\n ",             "a = 2\nend" },
+        { "function g()\n return\n ",               "return 1\nend" },
+        { "function g()\n return\n ",               "function h()\n end\nend" },
+        { "function g()\n if x\n  return\n  ",      "f()\n end\nend" },
+        { "function g()\n if x\n else\n  return\n  ", "f()\n end\nend" },
+        { "function g()\n while x\n  return\n  ",   "break\n end\nend" },
+    };
+    for (const auto& c : cases) {
+        const std::string before = c[0];
+        const std::string src = before + c[1];
+        EXPECT_EQ(parse(src), "error: 'return' must be the last statement in a block @" +
+                              std::to_string(before.size())) << src;
+    }
+}
+
+TEST(oplParserTest, return_at_the_end_of_a_block) {
+    // Statements may follow the nested block that a return ends.
+    EXPECT_EQ(parse("function f()\n if x\n  return 1\n end\n g()\n return 2\nend"),
+              "(function f (params) (block (if x (block (return 1))) (expr (call g)) (return 2)))");
+    EXPECT_EQ(parse("function f()\n if x\n  return 1\n else if y\n  return 2\n else\n  return 3\n end\nend"),
+              "(function f (params) (block (if x (block (return 1)) y (block (return 2)) (block (return 3)))))");
+    // Comments and blank lines are not statements.
+    EXPECT_EQ(parse("function f()\n return 1 # done\n\n # nothing else\nend"),
+              "(function f (params) (block (return 1)))");
+}
+
+// ---- Line breaks ----
+
+TEST(oplParserTest, one_statement_per_line) {
+    EXPECT_EQ(parse("a = 1\nb = 2"), "(= a 1) (= b 2)");
+    EXPECT_EQ(parse("a = 1 b = 2"), "error: Expected a new line before the statement @6");
+    EXPECT_EQ(parse("a = 123abc"), "error: Expected a new line before the statement @7");
+    EXPECT_EQ(parse("if a x = 1\nend"), "error: Expected a new line before the statement @5");
+}
+
+TEST(oplParserTest, line_break_ends_an_expression) {
+    EXPECT_EQ(parse("a = b\n(c + 1).f()"), "(= a b) (expr (call (. (+ c 1) f)))");
+    EXPECT_EQ(parse("a = b\n[0].f()"), "error: Expected an expression @6");
+}
+
+TEST(oplParserTest, a_call_can_be_a_statement) {
+    EXPECT_EQ(parse("f()"), "(expr (call f))");
+    EXPECT_EQ(parse("s.clear()"), "(expr (call (. s clear)))");
+    EXPECT_EQ(parse("a[0](1)"), "(expr (call (index a 0) 1))");
+    EXPECT_EQ(parse("f()()"), "(expr (call (call f)))");
+    EXPECT_EQ(parse("(f())"), "(expr (call f))");
+    EXPECT_EQ(parse("if x\n f() end"), "(if x (block (expr (call f))))");
+}
+
+TEST(oplParserTest, other_expressions_cannot_be_statements) {
+    const std::string message = "error: Only a function call can be used as a statement @";
+    // A line that was meant to continue the previous one.
+    EXPECT_EQ(parse("total = a\n    - b"), message + "14");
+    EXPECT_EQ(parse("a = b\n.5"), message + "6");
+    for (const char* src : { "a", "1", "'s'", "true", "a.b", "a[0]", "a + b", "a == 1",
+                             "-f()", "!f()", "f() + 1", "f().x", "f()[0]", "f() && g()" }) {
+        EXPECT_EQ(parse(src), message + "0") << src;
+    }
+    // Also when the statement is ended by end, else or a line break inside a block.
+    EXPECT_EQ(parse("if x\n a end"), message + "6");
+    EXPECT_EQ(parse("if x\n a else\nend"), message + "6");
+    EXPECT_EQ(parse("while x\n a\nend"), message + "9");
+}
+
+TEST(oplParserTest, more_specific_errors_come_first) {
+    EXPECT_EQ(parse("a b"), "error: Expected a new line before the statement @2");
+    EXPECT_EQ(parse("a )"), "error: Unmatched ')' @2");
+    EXPECT_EQ(parse("a ]"), "error: Unmatched ']' @2");
+    EXPECT_EQ(parse("function f()\n return 1 2\nend"),
+              "error: Expected a new line before the statement @23");
+    EXPECT_EQ(parse("function f()\n return 1 )\nend"), "error: Unmatched ')' @23");
+}
+
+TEST(oplParserTest, expression_continues_after_an_operator) {
+    EXPECT_EQ(parse("a = 1 +\n 2"), "(= a (+ 1 2))");
+    EXPECT_EQ(parse("a =\n 1"), "(= a 1)");
+    EXPECT_EQ(parse("a = -\n 1"), "(= a (- 1))");
+}
+
+TEST(oplParserTest, line_breaks_inside_brackets) {
+    EXPECT_EQ(parse("a = f(1,\n 2)"), "(= a (call f 1 2))");
+    EXPECT_EQ(parse("a = (1\n + 2)"), "(= a (+ 1 2))");
+    EXPECT_EQ(parse("a = s[\n i\n + 1\n]"), "(= a (index s (+ i 1)))");
+    // Back outside of the brackets, a line break ends the expression again.
+    EXPECT_EQ(parse("a = f(1)\n(g)()"), "(= a (call f 1)) (expr (call g))");
+    EXPECT_EQ(parse("a = (b)\n(c)()"), "(= a b) (expr (call c))");
+}
+
+TEST(oplParserTest, comments_and_empty_input) {
+    EXPECT_EQ(parse(""), "");
+    EXPECT_EQ(parse("\n\n  \n"), "");
+    EXPECT_EQ(parse("# only a comment"), "");
+    EXPECT_EQ(parse("a = 1 # one\n# between\nb = 2"), "(= a 1) (= b 2)");
+}
+
+// ---- Errors ----
+
+TEST(oplParserTest, break_and_continue_need_a_loop) {
+    EXPECT_EQ(parse("break"), "error: 'break' outside of a loop @0");
+    EXPECT_EQ(parse("continue"), "error: 'continue' outside of a loop @0");
+    EXPECT_EQ(parse("if a\nbreak\nend"), "error: 'break' outside of a loop @5");
+    EXPECT_EQ(parse("while a\nfunction f()\nbreak\nend\nend"),
+              "error: 'break' outside of a loop @21");
+    // The loop context is restored after a nested function definition.
+    EXPECT_EQ(parse("while a\nfunction f()\nend\nbreak\nend"),
+              "(while a (block (function f (params) (block)) (break)))");
+}
+
+TEST(oplParserTest, return_needs_a_function) {
+    EXPECT_EQ(parse("return 1"), "error: 'return' outside of a function @0");
+    EXPECT_EQ(parse("function f()\nend\nreturn"), "error: 'return' outside of a function @17");
+    EXPECT_EQ(parse("function f()\nwhile a\nreturn\nend\nend"),
+              "(function f (params) (block (while a (block (return)))))");
+}
+
+TEST(oplParserTest, unclosed_blocks_point_at_the_keyword) {
+    EXPECT_EQ(parse("x = 1\nif a\n x = 2"), "error: Expected 'end' to close 'if' @6");
+    EXPECT_EQ(parse("x = 1\nwhile a\n x = 2"), "error: Expected 'end' to close 'while' @6");
+    EXPECT_EQ(parse("x = 1\nfunction f()\n x = 2"), "error: Expected 'end' to close 'function' @6");
+}
+
+TEST(oplParserTest, stray_end_and_else) {
+    EXPECT_EQ(parse("end"), "error: 'end' without a matching 'if', 'while' or 'function' @0");
+    EXPECT_EQ(parse("else"), "error: 'else' without a matching 'if' @0");
+    EXPECT_EQ(parse("while a\nelse\nend"), "error: 'else' without a matching 'if' @8");
+    EXPECT_EQ(parse("function f()\nelse\nend"), "error: 'else' without a matching 'if' @13");
+    EXPECT_EQ(parse("if a\nelse\nelse\nend"), "error: 'else' after the final 'else' branch @10");
+}
+
+TEST(oplParserTest, condition_must_be_on_the_same_line) {
+    EXPECT_EQ(parse("if\na\nend"), "error: Expected a condition on the same line @3");
+    EXPECT_EQ(parse("while\na\nend"), "error: Expected a condition on the same line @6");
+    EXPECT_EQ(parse("if a\nelse if\nb\nend"), "error: Expected a condition on the same line @13");
+}
+
+TEST(oplParserTest, malformed_expressions) {
+    EXPECT_EQ(parse("a ="), "error: Expected an expression @3");
+    EXPECT_EQ(parse("a = 1 +"), "error: Expected an expression @7");
+    EXPECT_EQ(parse("a = (1"), "error: Expected ')' @6");
+    EXPECT_EQ(parse("a = f(1"), "error: Expected ')' to close the argument list @7");
+    EXPECT_EQ(parse("a = f(1,)"), "error: Expected an expression @8");
+    EXPECT_EQ(parse("a = s[1"), "error: Expected ']' to close the subscript @7");
+    EXPECT_EQ(parse("a = s[]"), "error: Expected an expression @6");
+    EXPECT_EQ(parse("a = s."), "error: Expected a member name after '.' @6");
+    EXPECT_EQ(parse("a = 1)"), "error: Unmatched ')' @5");
+    EXPECT_EQ(parse("a = 1]"), "error: Unmatched ']' @5");
+}
+
+TEST(oplParserTest, malformed_functions) {
+    EXPECT_EQ(parse("function (x)\nend"), "error: Expected a function name @9");
+    EXPECT_EQ(parse("function f\nend"), "error: Expected '(' after the function name @11");
+    EXPECT_EQ(parse("function f(1)\nend"), "error: Expected a parameter name @11");
+    EXPECT_EQ(parse("function f(x,)\nend"), "error: Expected a parameter name @13");
+    EXPECT_EQ(parse("function f(x y)\nend"), "error: Expected ')' after the parameters @13");
+}
+
+TEST(oplParserTest, lexer_errors_are_reported) {
+    EXPECT_EQ(parse("a = \"oops"), "error: Unterminated string @4");
+    EXPECT_EQ(parse("a = @"), "error: Unexpected character @4");
+    EXPECT_EQ(parse("a = 1e+"), "error: Invalid number exponent @5");
+}
+
+TEST(oplParserTest, deep_nesting_is_rejected) {
+    auto too_deep = [](const std::string& src) {
+        return parse(src).find("error: Nesting is too deep @") == 0;
+    };
+    EXPECT_TRUE(too_deep("a = " + repeat("(", 100000) + "1" + repeat(")", 100000)));
+    EXPECT_TRUE(too_deep("a = " + repeat("-", 100000) + "1"));
+    EXPECT_TRUE(too_deep("a = " + repeat("2 ** ", 100000) + "2"));
+    EXPECT_TRUE(too_deep(repeat("if a\n", 100000) + repeat("end\n", 100000)));
+    // Reasonable nesting is fine, and so are long flat expressions.
+    EXPECT_EQ(expr(repeat("(", 100) + "1" + repeat(")", 100)), "1");
+    opl::lexer lex(("a = 1" + repeat(" + 1", 10000)).c_str());
+    lex.scan();
+    opl::parser par(lex);
+    EXPECT_TRUE(par.parse()) << par.error_message();
+}
+
+// ---- Object behavior ----
+
+TEST(oplParserTest, lexer_not_scanned) {
+    opl::lexer lex("a = 1");
+    opl::parser par(lex);
+    EXPECT_FALSE(par.parse());
+    EXPECT_TRUE(par.has_error());
+    EXPECT_STREQ(par.error_message(), "The lexer has not been scanned");
+}
+
+TEST(oplParserTest, parse_can_be_repeated) {
+    opl::lexer lex("a = 1");
+    opl::parser par(lex);
+    EXPECT_FALSE(par.parse());
+    lex.scan();
+    ASSERT_TRUE(par.parse());
+    EXPECT_FALSE(par.has_error());
+    const size_t count = par.node_count();
+    ASSERT_TRUE(par.parse());
+    EXPECT_EQ(par.node_count(), count);
+}
+
+TEST(oplParserTest, no_tree_after_an_error) {
+    opl::lexer lex("a = 1\nb = ");
+    lex.scan();
+    opl::parser par(lex);
+    EXPECT_FALSE(par.parse());
+    EXPECT_EQ(par.node_count(), 0u);
+    opl::parser::node n{};
+    EXPECT_FALSE(par.get_node(n, par.root()));
+}
+
+TEST(oplParserTest, out_of_range_access) {
+    opl::lexer lex("a = 1");
+    lex.scan();
+    opl::parser par(lex);
+    ASSERT_TRUE(par.parse());
+    opl::parser::node n{};
+    EXPECT_FALSE(par.get_node(n, par.node_count()));
+    size_t child = 12345;
+    EXPECT_FALSE(par.get_child(child, par.root(), 1));
+    EXPECT_FALSE(par.get_child(child, par.node_count(), 0));
+    EXPECT_EQ(child, 12345u);
+}
+
+// ---- Sample programs ----
+
+TEST(oplParserTest, sample_assign) {
+    EXPECT_EQ(parse(sample("assign.opl")),
+        "(= a 200) (= b 3.14) (= bb .8964) (= c true) (= s \"hello\")");
+}
+
+TEST(oplParserTest, sample_assign_full) {
+    EXPECT_EQ(parse(sample("assign_full.opl")),
+        "(= a 200)"
+        " (= b 3.14)"
+        " (= bb .8964)"
+        " (= c true)"
+        " (= s \"hello # world\")"
+        " (if (== a 200) (block (+= a 1)))"
+        " (if (< b 0) (block (+= a 10)) (block (= a (- a 1))))"
+        " (while (>= a 190) (block"
+            " (if (> a 196) (block (continue)) (<= a 194) (block (break)))"
+            " (-= a 1)))"
+        " (function my_f (params x y) (block"
+            " (if (!= x 10) (block (return (- 250))))"
+            " (return (+ 188 y))))"
+        " (= d (* 2 (call my_f 0 0)))"
+        " (= e (/ (call my_f 10 4) 2))"
+        " (*= a 2)"
+        " (/= b 2)"
+        " (= f (&& (> a 0) (> b 2)))"
+        " (= g (|| (> a 0) (> b 2)))"
+        " (= h (! (> a 0)))"
+        " (= i (& 2 3))"
+        " (= j (| 2 3))"
+        " (= k (^ 2 3))"
+        " (= l (~ 2))"
+        " (&&= f g)"
+        " (||= g h)"
+        " (&= i j)"
+        " (|= j k)"
+        " (^= k l)"
+        " (= m (<< i 2))"
+        " (= n (>> j 1))"
+        " (<<= m 1)"
+        " (>>= n 1)"
+        " (= o (** 2 4))"
+        " (**= o 3)"
+        " (= p (// o 13))"
+        " (//= p 13)"
+        " (= q (% p 13))"
+        " (%= q 5)"
+        " (= n (call (. s size)))"
+        " (= ch (index s 0))");
+}

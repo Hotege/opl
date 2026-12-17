@@ -117,13 +117,17 @@ namespace opl {
             _dot,           // .    dot (member access)
         };
         /**
-         * @brief A token: its type and the byte range [pos, pos + len) it
-         *        occupies in the source.
+         * @brief A token: its type, the byte range [pos, pos + len) it
+         *        occupies in the source, and whether it starts a new line.
+         *
+         * Line breaks do not produce tokens of their own. The parser uses
+         * newline_before to find where a statement ends.
          */
         struct token {
             token_type type;    // token type
             size_t pos;         // starting byte offset, 0-based
             size_t len;         // length in bytes; 0 for _eof
+            bool newline_before; // a line break precedes it; always true for the first token
         };
     public:
         /**

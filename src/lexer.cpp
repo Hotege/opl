@@ -5,7 +5,8 @@
  * A hand-written single-pass scanner. lexer::scan() dispatches on the current
  * character:
  *
- *   whitespace                -> skipped (newlines included, no token produced)
+ *   whitespace                -> skipped, no token produced; a line break sets
+ *                                newline_before on the next token
  *   #                         -> skip_comment()     single-line comment, no token produced
  *   letter or _              -> scan_identifier()  identifier or keyword
  *   digit, or . then a digit  -> scan_number()      numeric literal
@@ -33,6 +34,7 @@ namespace opl {
         std::string source;                 // copy of the source code
         std::vector<lexer::token> tokens;   // tokens produced by the scan
         size_t pos = 0;                     // current scan position (byte offset)
+        bool newline = true;                // a line break was seen since the last token
         std::string error;                  // first error message; empty means no error
         size_t error_pos = 0;               // byte offset of the first error
     public:
@@ -71,7 +73,8 @@ namespace opl {
         // Appends a token covering [start, lex->pos). The length is computed
         // from pos, so call this only after pos has moved past the whole token.
         static void push(_lexer* lex, ltt type, size_t start) {
-            lex->tokens.push_back({ type, start, lex->pos - start });
+            lex->tokens.push_back({ type, start, lex->pos - start, lex->newline });
+            lex->newline = false;
         }
         // Keyword table (case sensitive). Any word not listed here is a plain identifier.
         static const std::unordered_map<std::string, ltt>
@@ -414,6 +417,7 @@ namespace opl {
         // Reset all scan state, so scan() can be called more than once.
         impl->tokens.clear();
         impl->pos = 0;
+        impl->newline = true;
         impl->error.clear();
         impl->error_pos = 0;
         const size_t N = impl->source.size();
@@ -421,6 +425,9 @@ namespace opl {
         while (impl->pos < N) {
             char ch = impl->source[impl->pos];
             if (check_space(ch)) {
+                if (ch == '\n' || ch == '\r') {
+                    impl->newline = true;
+                }
                 impl->pos++;
                 continue;
             }
@@ -449,7 +456,7 @@ namespace opl {
             scan_operator(impl);
         }
         // Append a zero-length _eof so the parser can detect the end of input.
-        impl->tokens.push_back({ token_type::_eof, N, 0 });
+        impl->tokens.push_back({ token_type::_eof, N, 0, impl->newline });
     }
     size_t lexer::token_count() const {
         return impl->tokens.size();
