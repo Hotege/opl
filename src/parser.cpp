@@ -247,7 +247,7 @@ namespace opl {
         // ---- Statements ----
         size_t parse_block() {
             nesting_guard guard(*this);
-            size_t block = make(nt::block, cur);
+            size_t block = make(nt::_block, cur);
             bool returned = false;  // whether the previous statement was a return
             while (!at(tt::_end) && !at(tt::_else) && !at(tt::_eof)) {
                 if (!peek().newline_before) {
@@ -353,10 +353,10 @@ namespace opl {
             size_t keyword = advance();
             size_t n = make(nt::_function, expect(tt::_identifier, "Expected a function name"));
             expect(tt::_l_paren, "Expected '(' after the function name");
-            size_t params = make(nt::params, cur);
+            size_t params = make(nt::_params, cur);
             if (!at(tt::_r_paren)) {
                 do {
-                    add(params, make(nt::name, expect(tt::_identifier, "Expected a parameter name")));
+                    add(params, make(nt::_name, expect(tt::_identifier, "Expected a parameter name")));
                 } while (match(tt::_comma));
             }
             expect(tt::_r_paren, "Expected ')' after the parameters");
@@ -391,18 +391,18 @@ namespace opl {
                 // Any other expression would do nothing, and is likely a mistake,
                 // such as "- b" meant to continue the previous line. If more
                 // follows on this line, parse_block() has a more specific error.
-                if (nodes[lhs].type != nt::call && at_statement_end()) {
+                if (nodes[lhs].type != nt::_call && at_statement_end()) {
                     fail_at("Only a function call can be used as a statement", first);
                 }
-                return make(nt::expr_stmt, first, { lhs });
+                return make(nt::_expr_stmt, first, { lhs });
             }
             const nt target = nodes[lhs].type;
-            if (target != nt::name && target != nt::index && target != nt::member) {
+            if (target != nt::_name && target != nt::_index && target != nt::_member) {
                 fail_at("Invalid assignment target", first);
             }
             size_t op = advance();
             size_t rhs = parse_expr();
-            return make(nt::assign, op, { lhs, rhs });
+            return make(nt::_assign, op, { lhs, rhs });
         }
 
         // ---- Expressions ----
@@ -424,14 +424,14 @@ namespace opl {
                 previous = power.left;
                 size_t op = advance();
                 size_t rhs = parse_expr(power.right);
-                lhs = make(nt::binary, op, { lhs, rhs });
+                lhs = make(nt::_binary, op, { lhs, rhs });
             }
         }
         size_t parse_prefix() {
             if (at(tt::_sub) || at(tt::_not) || at(tt::_b_not)) {
                 size_t op = advance();
                 size_t operand = parse_expr(tools::UNARY_BINDING);
-                return make(nt::unary, op, { operand });
+                return make(nt::_unary, op, { operand });
             }
             return parse_postfix();
         }
@@ -443,7 +443,7 @@ namespace opl {
                     return expr;
                 }
                 if (at(tt::_l_paren)) {
-                    expr = make(nt::call, advance(), { expr });
+                    expr = make(nt::_call, advance(), { expr });
                     group_depth++;
                     if (!at(tt::_r_paren)) {
                         do {
@@ -454,14 +454,14 @@ namespace opl {
                     group_depth--;
                     expect(tt::_r_paren, "Expected ')' to close the argument list");
                 } else if (at(tt::_l_backet)) {
-                    expr = make(nt::index, advance(), { expr });
+                    expr = make(nt::_index, advance(), { expr });
                     group_depth++;
                     add(expr, parse_expr());
                     group_depth--;
                     expect(tt::_r_backet, "Expected ']' to close the subscript");
                 } else if (match(tt::_dot)) {
                     size_t member = expect(tt::_identifier, "Expected a member name after '.'");
-                    expr = make(nt::member, member, { expr });
+                    expr = make(nt::_member, member, { expr });
                 } else {
                     return expr;
                 }
@@ -473,9 +473,9 @@ namespace opl {
             case tt::_string:
             case tt::_t_flag:
             case tt::_f_flag:
-                return make(nt::literal, advance());
+                return make(nt::_literal, advance());
             case tt::_identifier:
-                return make(nt::name, advance());
+                return make(nt::_name, advance());
             case tt::_l_paren: {
                 advance();
                 group_depth++;

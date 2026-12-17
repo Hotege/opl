@@ -41,23 +41,23 @@ namespace {
         const std::string text(lex.source_data() + t.pos, t.len);
         const std::string kids = dump_children(lex, par, id);
         switch (n.type) {
-        case nt::literal:
-        case nt::name:      return text;
-        case nt::unary:
-        case nt::binary:
-        case nt::assign:    return "(" + text + kids + ")";
-        case nt::member:    return "(." + kids + " " + text + ")";
-        case nt::_function: return "(function " + text + kids + ")";
-        case nt::block:     return "(block" + kids + ")";
-        case nt::params:    return "(params" + kids + ")";
-        case nt::_if:       return "(if" + kids + ")";
-        case nt::_while:    return "(while" + kids + ")";
-        case nt::_break:    return "(break)";
-        case nt::_continue: return "(continue)";
-        case nt::_return:   return "(return" + kids + ")";
-        case nt::expr_stmt: return "(expr" + kids + ")";
-        case nt::call:      return "(call" + kids + ")";
-        case nt::index:     return "(index" + kids + ")";
+        case nt::_literal:
+        case nt::_name:         return text;
+        case nt::_unary:
+        case nt::_binary:
+        case nt::_assign:       return "(" + text + kids + ")";
+        case nt::_member:       return "(." + kids + " " + text + ")";
+        case nt::_function:     return "(function " + text + kids + ")";
+        case nt::_block:        return "(block" + kids + ")";
+        case nt::_params:       return "(params" + kids + ")";
+        case nt::_if:           return "(if" + kids + ")";
+        case nt::_while:        return "(while" + kids + ")";
+        case nt::_break:        return "(break)";
+        case nt::_continue:     return "(continue)";
+        case nt::_return:       return "(return" + kids + ")";
+        case nt::_expr_stmt:    return "(expr" + kids + ")";
+        case nt::_call:         return "(call" + kids + ")";
+        case nt::_index:        return "(index" + kids + ")";
         }
         return "?";
     }

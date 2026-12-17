@@ -81,26 +81,26 @@ namespace opl {
          */
         enum class node_type {
             // ---- Statements ----
-            block,      // first token of the block | statement...
+            _block,     // first token of the block | statement...
             _if,        // if          | condition, block, [condition, block]..., [else block]
                         //               (an odd child count means there is an else block)
             _while,     // while       | condition, block
             _function,  // the name    | params, block
-            params,     // token after ( | name...
+            _params,    // token after ( | name...
             _break,     // break       | (none)
             _continue,  // continue    | (none)
             _return,    // return      | [value]
-            assign,     // = += -= ... | target, value
-            expr_stmt,  // first token | call
+            _assign,    // = += -= ... | target, value
+            _expr_stmt, // first token | call
 
             // ---- Expressions ----
-            literal,    // number, string, true or false | (none)
-            name,       // identifier  | (none)
-            unary,      // - ! ~       | operand
-            binary,     // operator    | left, right
-            call,       // (           | callee, argument...
-            index,      // [           | object, subscript
-            member,     // member name | object
+            _literal,   // number, string, true or false | (none)
+            _name,      // identifier  | (none)
+            _unary,     // - ! ~       | operand
+            _binary,    // operator    | left, right
+            _call,      // (           | callee, argument...
+            _index,     // [           | object, subscript
+            _member,    // member name | object
         };
         /** @brief A node of the syntax tree. Children are read with get_child(). */
         struct node {
