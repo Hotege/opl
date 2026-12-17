@@ -58,6 +58,7 @@ namespace {
         case nt::_expr_stmt:    return "(expr" + kids + ")";
         case nt::_call:         return "(call" + kids + ")";
         case nt::_index:        return "(index" + kids + ")";
+        case nt::_dict:         return "(dict" + kids + ")";
         }
         return "?";
     }
@@ -182,6 +183,83 @@ TEST(oplParserTest, comparisons_that_are_not_chains) {
     EXPECT_EQ(expr("a < b == c < d"), "(== (< a b) (< c d))");
     EXPECT_EQ(expr("a < b && b < c"), "(&& (< a b) (< b c))");
     EXPECT_EQ(expr("a == b || b == c"), "(|| (== a b) (== b c))");
+}
+
+// ---- Dictionaries ----
+
+TEST(oplParserTest, dict_literals) {
+    EXPECT_EQ(expr("{}"), "(dict)");
+    EXPECT_EQ(expr("{\"x\": 1}"), "(dict \"x\" 1)");
+    EXPECT_EQ(expr("{'x': 1, 'y': 2}"), "(dict 'x' 1 'y' 2)");
+    EXPECT_EQ(expr("{1: 'one', true: .5}"), "(dict 1 'one' true .5)");
+    EXPECT_EQ(expr("{'a': {'b': {}}}"), "(dict 'a' (dict 'b' (dict)))");
+}
+
+TEST(oplParserTest, dict_keys_and_values_are_expressions) {
+    EXPECT_EQ(expr("{k: v}"), "(dict k v)");
+    EXPECT_EQ(expr("{p + 1: -q * 2}"), "(dict (+ p 1) (* (- q) 2))");
+    EXPECT_EQ(expr("{f(1): s[0], a.b: g()}"), "(dict (call f 1) (index s 0) (. a b) (call g))");
+    // Each key and value is parsed on its own, so these are not chained comparisons.
+    EXPECT_EQ(expr("{a < b: c < d, e < f: g < h}"), "(dict (< a b) (< c d) (< e f) (< g h))");
+    EXPECT_EQ(parse("x = {a: b < c < d}"), "error: Comparison operators cannot be chained @14");
+}
+
+TEST(oplParserTest, dict_in_larger_expressions) {
+    EXPECT_EQ(expr("{'a': 1}['a']"), "(index (dict 'a' 1) 'a')");
+    EXPECT_EQ(expr("{'a': 1}.size()"), "(call (. (dict 'a' 1) size))");
+    EXPECT_EQ(expr("f({}, {1: 2})"), "(call f (dict) (dict 1 2))");
+    EXPECT_EQ(expr("d[{}]"), "(index d (dict))");
+    EXPECT_EQ(expr("a == {} || b"), "(|| (== a (dict)) b)");
+    EXPECT_EQ(parse("d['a']['b'] += 1"), "(+= (index (index d 'a') 'b') 1)");
+    EXPECT_EQ(parse("function f()\n return {'a': 1}\nend"),
+              "(function f (params) (block (return (dict 'a' 1))))");
+}
+
+TEST(oplParserTest, line_breaks_inside_braces) {
+    EXPECT_EQ(parse("d = {\n}"), "(= d (dict))");
+    EXPECT_EQ(parse("d = {\n 'a': 1,\n 'b': 2\n}"), "(= d (dict 'a' 1 'b' 2))");
+    EXPECT_EQ(parse("d = {'a'\n :\n 1\n , 'b': 2\n + 3}"), "(= d (dict 'a' 1 'b' (+ 2 3)))");
+    EXPECT_EQ(parse("d = {'a': f\n(1), 'b': s\n[0]}"), "(= d (dict 'a' (call f 1) 'b' (index s 0)))");
+    EXPECT_EQ(parse("d = { # one\n 'a': 1 # two\n}"), "(= d (dict 'a' 1))");
+    // Back outside of the braces, a line break ends the expression again.
+    EXPECT_EQ(parse("d = {}\n(g)()"), "(= d (dict)) (expr (call g))");
+    EXPECT_EQ(parse("d = {1: 2}\n[0].f()"), "error: Expected an expression @11");
+}
+
+TEST(oplParserTest, dict_as_a_statement) {
+    const std::string message = "error: Only a function call can be used as a statement @0";
+    EXPECT_EQ(parse("{}"), message);
+    EXPECT_EQ(parse("{'a': f()}"), message);
+    EXPECT_EQ(parse("{'a': 1}['a']"), message);
+    EXPECT_EQ(parse("{'a': 1}.clear()"), "(expr (call (. (dict 'a' 1) clear)))");
+    EXPECT_EQ(parse("{} = 1"), "error: Invalid assignment target @0");
+}
+
+TEST(oplParserTest, malformed_dicts) {
+    EXPECT_EQ(parse("d = {"), "error: Expected an expression @5");
+    EXPECT_EQ(parse("d = {1"), "error: Expected ':' after the dictionary key @6");
+    EXPECT_EQ(parse("d = {1}"), "error: Expected ':' after the dictionary key @6");
+    EXPECT_EQ(parse("d = {1, 2}"), "error: Expected ':' after the dictionary key @6");
+    EXPECT_EQ(parse("d = {a = 1}"), "error: Expected ':' after the dictionary key @7");
+    EXPECT_EQ(parse("d = {: 1}"), "error: Expected an expression @5");
+    EXPECT_EQ(parse("d = {1: }"), "error: Expected an expression @8");
+    EXPECT_EQ(parse("d = {1: 2,}"), "error: Expected an expression @10");
+    EXPECT_EQ(parse("d = {1: 2"), "error: Expected '}' to close the dictionary @9");
+    EXPECT_EQ(parse("d = {1: 2 3: 4}"), "error: Expected '}' to close the dictionary @10");
+    EXPECT_EQ(parse("d = {1: 2: 3}"), "error: Expected '}' to close the dictionary @9");
+    EXPECT_EQ(parse("d = {1: 2)"), "error: Expected '}' to close the dictionary @9");
+    EXPECT_EQ(parse("d = {1: 2\nx = 3"), "error: Expected '}' to close the dictionary @10");
+    EXPECT_EQ(parse("d = f({1: 2)"), "error: Expected '}' to close the dictionary @11");
+    EXPECT_EQ(parse("d = {1: (2}"), "error: Expected ')' @10");
+}
+
+TEST(oplParserTest, stray_braces_and_colons) {
+    EXPECT_EQ(parse("}"), "error: Unmatched '}' @0");
+    EXPECT_EQ(parse("a = 1}"), "error: Unmatched '}' @5");
+    EXPECT_EQ(parse("d = {}\n}"), "error: Unmatched '}' @7");
+    EXPECT_EQ(parse("if a\n}\nend"), "error: Unmatched '}' @5");
+    EXPECT_EQ(parse("a: 1"), "error: ':' can only be used in a dictionary @1");
+    EXPECT_EQ(parse("a = 1 : 2"), "error: ':' can only be used in a dictionary @6");
 }
 
 // ---- Assignments ----
@@ -432,6 +510,8 @@ TEST(oplParserTest, deep_nesting_is_rejected) {
     EXPECT_TRUE(too_deep("a = " + repeat("-", 100000) + "1"));
     EXPECT_TRUE(too_deep("a = " + repeat("2 ** ", 100000) + "2"));
     EXPECT_TRUE(too_deep(repeat("if a\n", 100000) + repeat("end\n", 100000)));
+    EXPECT_TRUE(too_deep("a = " + repeat("{1: ", 100000) + "1" + repeat("}", 100000)));
+    EXPECT_TRUE(too_deep("a = " + repeat("{", 100000)));
     // Reasonable nesting is fine, and so are long flat expressions.
     EXPECT_EQ(expr(repeat("(", 100) + "1" + repeat(")", 100)), "1");
     opl::lexer lex(("a = 1" + repeat(" + 1", 10000)).c_str());
@@ -533,6 +613,18 @@ TEST(oplParserTest, sample_assign_full) {
         " (//= p 13)"
         " (= q (% p 13))"
         " (%= q 5)"
+        " (= empty (dict))"
+        " (= point (dict \"x\" 1 \"y\" 2.5))"
+        " (= keys (dict 1 \"one\" true \"yes\" (+ p 1) \"computed\"))"
+        " (= config (dict"
+            " \"name\" \"opl\""
+            " \"note\" \"{ } : # are plain text in a string\""
+            " \"size\" (dict \"w\" 640 \"h\" 480)))"
+        " (= w (index (index config \"size\") \"w\"))"
+        " (+= (index (index config \"size\") \"h\") (index point \"y\"))"
+        " (function wrap (params v) (block"
+            " (return (dict \"value\" v))))"
+        " (= u (. (call wrap (dict \"ok\" (! false))) value))"
         " (= n (call (. s size)))"
         " (= ch (index s 0))");
 }

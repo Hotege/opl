@@ -61,5 +61,22 @@ p //= 13
 q = p % 13
 q %= 5
 
+# Dictionaries
+empty = {}
+point = {"x": 1, "y": 2.5}
+keys = {1: "one", true: "yes", p + 1: "computed"}
+config = {
+    "name": "opl",  # a comment inside a dictionary
+    "note": "{ } : # are plain text in a string",
+    "size": {"w": 640, "h": 480}
+}
+w = config["size"]["w"]
+config["size"]["h"] += point["y"]
+
+function wrap(v)
+    return {"value": v}
+end
+u = wrap({"ok": !false}).value
+
 n = s.size()
 ch = s[0]  # a comment on the last line

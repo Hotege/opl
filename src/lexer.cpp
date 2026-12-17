@@ -387,8 +387,17 @@ namespace opl {
             case ']':
                 push(lex, ltt::_r_backet, start);
                 break;
+            case '{':
+                push(lex, ltt::_l_brace, start);
+                break;
+            case '}':
+                push(lex, ltt::_r_brace, start);
+                break;
             case ',':
                 push(lex, ltt::_comma, start);
+                break;
+            case ':':
+                push(lex, ltt::_colon, start);
                 break;
             case '.': // never followed by a digit here: scan() sends .5 to scan_number
                 push(lex, ltt::_dot, start);

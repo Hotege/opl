@@ -63,17 +63,68 @@ TEST_F(oplLexerTest, assign) {
     EXPECT_EQ(L->token_count(), 16);
 }
 
-// A fuller sample: conditionals, loops, a function, the various operators and
-// compound assignments, member access, subscripting and # comments (including
-// a # inside a string, which does not start a comment).
+// A fuller sample: conditionals, loops, functions, the various operators and
+// compound assignments, member access, subscripting, dictionary literals and
+// # comments (including a # inside a string, which does not start a comment).
 TEST_F(oplLexerTest, assign_full) {
     ASSERT_NO_FATAL_FAILURE(load("assign_full.opl"));
     // Size with LF line endings; load() normalizes CRLF to LF.
-    EXPECT_EQ(L->source_size(), 857);
+    EXPECT_EQ(L->source_size(), 1244);
     L->scan();
     EXPECT_FALSE(L->has_error()) << L->error_message();
     // Total token count, including the trailing _eof. Comments produce no tokens.
-    EXPECT_EQ(L->token_count(), 217);
+    EXPECT_EQ(L->token_count(), 318);
+}
+
+// { and } are single-character tokens: they never merge with each other or
+// with a neighboring operator, and they are plain text inside a string or comment.
+TEST(oplLexerBraceTest, tokens) {
+    using tt = opl::lexer::token_type;
+    opl::lexer lex("{{}}={ '{' # }\n}");
+    lex.scan();
+    EXPECT_FALSE(lex.has_error()) << lex.error_message();
+    const struct {
+        tt type;
+        size_t pos;
+        size_t len;
+    } expected[] = {
+        { tt::_l_brace, 0, 1 },
+        { tt::_l_brace, 1, 1 },
+        { tt::_r_brace, 2, 1 },
+        { tt::_r_brace, 3, 1 },
+        { tt::_assign,  4, 1 },
+        { tt::_l_brace, 5, 1 },
+        { tt::_string,  7, 3 },
+        { tt::_r_brace, 15, 1 },
+        { tt::_eof,     16, 0 },
+    };
+    ASSERT_EQ(lex.token_count(), sizeof(expected) / sizeof(expected[0]));
+    opl::lexer::token t;
+    for (size_t i = 0; lex.get_token(t, i); ++i) {
+        EXPECT_EQ(t.type, expected[i].type) << i;
+        EXPECT_EQ(t.pos, expected[i].pos) << i;
+        EXPECT_EQ(t.len, expected[i].len) << i;
+    }
+}
+
+// : is a token of its own, also right before a number that starts with a dot.
+TEST(oplLexerBraceTest, colon) {
+    using tt = opl::lexer::token_type;
+    opl::lexer lex("{a:.5,'b:c':d.e}");
+    lex.scan();
+    EXPECT_FALSE(lex.has_error()) << lex.error_message();
+    const tt expected[] = {
+        tt::_l_brace,
+        tt::_identifier, tt::_colon, tt::_number, tt::_comma,
+        tt::_string, tt::_colon, tt::_identifier, tt::_dot, tt::_identifier,
+        tt::_r_brace,
+        tt::_eof,
+    };
+    ASSERT_EQ(lex.token_count(), sizeof(expected) / sizeof(expected[0]));
+    opl::lexer::token t;
+    for (size_t i = 0; lex.get_token(t, i); ++i) {
+        EXPECT_EQ(t.type, expected[i]) << i;
+    }
 }
 
 // Returns newline_before of every token in src (including _eof), as a string

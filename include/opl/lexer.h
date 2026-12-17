@@ -113,9 +113,10 @@ namespace opl {
             _r_paren,       // )    right parenthesis
             _l_backet,      // [    left square bracket
             _r_backet,      // ]    right square bracket
-            _l_brace,       // {
-            _r_brace,       // }
+            _l_brace,       // {    left curly brace
+            _r_brace,       // }    right curly brace
             _comma,         // ,    comma
+            _colon,         // :    colon, between a dictionary key and its value
             _dot,           // .    dot (member access)
         };
         /**

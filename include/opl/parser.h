@@ -34,7 +34,8 @@ namespace opl {
      *   expr      = unary { binary_op unary }
      *   unary     = ( "-" | "!" | "~" ) unary | postfix
      *   postfix   = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "." NAME }
-     *   primary   = NUMBER | STRING | "true" | "false" | NAME | "(" expr ")"
+     *   primary   = NUMBER | STRING | "true" | "false" | NAME | "(" expr ")" | dict
+     *   dict      = "{" [ expr ":" expr { "," expr ":" expr } ] "}"
      * @endcode
      *
      * Operator precedence, lowest first:
@@ -54,7 +55,7 @@ namespace opl {
      *   f()  a[i]  a.b     postfix
      * @endcode
      *
-     * A line break ends an expression, except inside () and [], and right
+     * A line break ends an expression, except inside (), [] and {}, and right
      * after an operator that still needs its right-hand side.
      *
      * The tree is owned by the parser and its nodes are addressed by id. As
@@ -101,6 +102,8 @@ namespace opl {
             _call,      // (           | callee, argument...
             _index,     // [           | object, subscript
             _member,    // member name | object
+            _dict,      // {           | [key, value]...
+                        //               (two children per entry, in source order)
         };
         /** @brief A node of the syntax tree. Children are read with get_child(). */
         struct node {

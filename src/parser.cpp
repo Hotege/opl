@@ -118,7 +118,7 @@ namespace opl {
         const lexer& lex;
         std::vector<lexer::token> tokens;   // copy of the lexer's tokens
         size_t cur = 0;                     // index of the current token
-        size_t group_depth = 0;             // number of ( and [ we are inside of
+        size_t group_depth = 0;             // number of (, [ and { we are inside of
         size_t loop_depth = 0;              // number of loops we are inside of, in this function
         bool in_function = false;           // whether we are inside a function body
         size_t nesting = 0;                 // current recursion depth, see MAX_NESTING
@@ -259,6 +259,12 @@ namespace opl {
                     if (at(tt::_r_backet)) {
                         fail("Unmatched ']'");
                     }
+                    if (at(tt::_r_brace)) {
+                        fail("Unmatched '}'");
+                    }
+                    if (at(tt::_colon)) {
+                        fail("':' can only be used in a dictionary");
+                    }
                     if (tools::is_assignment(peek().type)) {
                         fail("Assignment cannot be used as an expression");
                     }
@@ -285,6 +291,8 @@ namespace opl {
                 return parse_function();
             case tt::_return:
                 return parse_return();
+            case tt::_r_brace:
+                fail("Unmatched '}'");
             case tt::_break:
                 if (loop_depth == 0) {
                     fail("'break' outside of a loop");
@@ -484,9 +492,27 @@ namespace opl {
                 expect(tt::_r_paren, "Expected ')'");
                 return inner;
             }
+            case tt::_l_brace:
+                return parse_dict();
             default:
                 fail("Expected an expression");
             }
+        }
+        // A dictionary literal. Keys and values are both full expressions.
+        size_t parse_dict() {
+            size_t dict = make(nt::_dict, advance());
+            group_depth++;
+            if (!at(tt::_r_brace)) {
+                do {
+                    add(dict, parse_expr());
+                    expect(tt::_colon, "Expected ':' after the dictionary key");
+                    add(dict, parse_expr());
+                } while (match(tt::_comma));
+            }
+            // As with a call, leave the group before consuming the closing token.
+            group_depth--;
+            expect(tt::_r_brace, "Expected '}' to close the dictionary");
+            return dict;
         }
     };
 
