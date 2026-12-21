@@ -1,23 +1,541 @@
 /**
  * @file vm.cpp
- * @brief Implementation of the virtual machine. For now it only owns the collector.
+ * @brief Implementation of the virtual machine.
+ *
+ * One value stack holds, for every active call, in this order: the callee, the
+ * local variable slots (the arguments are the first ones, in place), and the
+ * operand stack of the call. Frames only remember where their part starts, so
+ * a call needs no copying. The stack is allocated once, at its full size, and
+ * the operating system only commits the pages that are used.
+ *
+ * Errors are thrown as runtime_error by the object classes and by the vm. They
+ * are caught in execute(), which adds the frames that it unwinds to the trace
+ * and throws again, so that an error that passes through a native function
+ * collects the frames of every level. run() catches it at the end.
  */
 
 #include <opl/vm.h>
+#include <opl/opcode.h>
+#include <opl/object/function.h>      // first: it forward-declares code and cell
+#include <opl/object/boolean.h>
+#include <opl/object/cell.h>
+#include <opl/object/code.h>
+#include <opl/object/dict.h>
+#include <opl/object/native_function.h>
+#include <opl/object/null.h>
+#include <opl/object/string.h>
+
+#include "object/util.h"
+
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace opl {
+    namespace {
+        // print(a, b, ...): the text of each argument, separated by a space, and a new line.
+        object* native_print(vm& m, object** args, size_t argc) {
+            for (size_t i = 0; i < argc; ++i) {
+                if (i > 0) {
+                    m.write(" ", 1);
+                }
+                const string* text = args[i]->to_string(m);
+                m.write(text->data(), text->size());
+            }
+            m.write("\n", 1);
+            return null::get();
+        }
+    }
+
     // Internal state of the vm (the pimpl implementation class).
     class _vm {
     public:
+        static constexpr size_t STACK_SLOTS = size_t(1) << 20;
+        static constexpr size_t MAX_FRAMES = 10000;
+
+        // An active call. ip is the next instruction, except for the innermost
+        // frame while it runs, where execute() keeps it in a local variable.
+        struct frame {
+            code* body;
+            function* fn;       // nullptr for the program
+            const uint8_t* ip;
+            size_t base;        // index of local slot 0 in the stack
+        };
+        // Keeps count of the native functions that are running, for as long as it lives.
+        class native_guard {
+        public:
+            explicit native_guard(_vm& _v) : v(_v) {
+                v.native_depth++;
+            }
+            ~native_guard() {
+                v.native_depth--;
+            }
+        private:
+            _vm& v;
+        };
+
+        vm& owner;
         gc heap;
+        std::unordered_map<std::string, object*> globals;
+        std::unique_ptr<object*[]> stack;       // not initialized: see ensure_stack()
+        size_t sp = 0;                          // the next free slot
+        std::vector<frame> frames;
+        vm::output_callback out = nullptr;
+        void* out_user = nullptr;
+        std::string error;
+        size_t error_line = 0;
+        std::vector<std::string> trace;         // the frames of the error being thrown
+        size_t native_depth = 0;
+    public:
+        explicit _vm(vm& _owner) : owner(_owner) {
+        }
+        void ensure_stack() {
+            if (!stack) {
+                // new without () leaves the memory alone, so the unused part costs nothing.
+                stack.reset(new object*[STACK_SLOTS]);
+                frames.reserve(MAX_FRAMES);     // so that a pointer to a frame stays valid
+            }
+        }
+        // Collects garbage, if enough has built up. Only called where every
+        // object in use can be found from the roots.
+        void maybe_collect() {
+            if (native_depth != 0 || !heap.should_collect()) {
+                return;
+            }
+            std::vector<object*> roots;
+            roots.reserve(sp + globals.size() + 2 * frames.size());
+            for (size_t i = 0; i < sp; ++i) {
+                roots.push_back(stack[i]);      // nullptr (a slot not assigned yet) is skipped by the collector
+            }
+            for (const auto& entry : globals) {
+                roots.push_back(entry.second);
+            }
+            for (const frame& f : frames) {
+                roots.push_back(f.fn);
+                roots.push_back(f.body);
+            }
+            heap.collect(roots.data(), roots.size());
+        }
+        // Starts a call. The callee (or the placeholder for it) and the argc
+        // arguments are on the stack already.
+        void enter(code* body, function* fn, size_t argc) {
+            if (argc != body->parameter_count()) {
+                tools::fail("%s() takes %zu argument(s) but %zu were given",
+                    body->name(), body->parameter_count(), argc);
+            }
+            if (frames.size() >= MAX_FRAMES) {
+                tools::fail("maximum call depth exceeded");
+            }
+            const size_t base = sp - argc;
+            if (base + body->local_count() + body->stack_size() > STACK_SLOTS) {
+                tools::fail("stack overflow");
+            }
+            for (size_t i = argc; i < body->local_count(); ++i) {
+                stack[base + i] = nullptr;      // not assigned yet
+            }
+            sp = base + body->local_count();
+            frames.push_back({ body, fn, body->bytes(), base });
+        }
+        void add_to_trace(const frame& f) {
+            const size_t offset = static_cast<size_t>(f.ip - 1 - f.body->bytes());
+            const size_t line = f.body->line_at(offset);
+            if (trace.empty()) {
+                error_line = line;
+            }
+            std::string text = std::string("  at ") + f.body->name();
+            if (line != 0) {
+                text += ", line " + std::to_string(line);
+            }
+            trace.push_back(text);
+        }
+
+        // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
+        // The frames of that call are all gone then, and so are its stack slots.
+        object* execute(size_t stop_depth) {
+            vm& m = owner;
+            frame* f = &frames.back();
+            const uint8_t* ip = f->ip;
+            const uint8_t* start = ip;          // the instruction that is running
+            try {
+                for (;;) {
+                    start = ip;
+                    switch (static_cast<opcode>(*ip++)) {
+                    // ---- Constants ----
+                    case opcode::_load_const: {
+                        object* c = nullptr;
+                        f->body->get_constant(c, read_u16(ip));
+                        ip += 2;
+                        stack[sp++] = c;
+                        break;
+                    }
+                    case opcode::_load_string: {
+                        object* c = nullptr;
+                        f->body->get_constant(c, read_u16(ip));
+                        ip += 2;
+                        const string* text = static_cast<const string*>(c);
+                        stack[sp++] = heap.make<string>(text->data(), text->size());
+                        break;
+                    }
+                    case opcode::_load_true:
+                        stack[sp++] = boolean::get(true);
+                        break;
+                    case opcode::_load_false:
+                        stack[sp++] = boolean::get(false);
+                        break;
+                    case opcode::_load_null:
+                        stack[sp++] = null::get();
+                        break;
+
+                    // ---- Variables ----
+                    case opcode::_load_local: {
+                        object* v = stack[f->base + read_u16(ip)];
+                        ip += 2;
+                        if (!v) {
+                            tools::fail("internal error: a local variable was read before it was assigned");
+                        }
+                        stack[sp++] = v;
+                        break;
+                    }
+                    case opcode::_store_local:
+                        stack[f->base + read_u16(ip)] = stack[--sp];
+                        ip += 2;
+                        break;
+                    case opcode::_new_cell:
+                        stack[f->base + read_u16(ip)] = heap.make<cell>();
+                        ip += 2;
+                        break;
+                    case opcode::_box_local: {
+                        object*& slot = stack[f->base + read_u16(ip)];
+                        slot = heap.make<cell>(slot);
+                        ip += 2;
+                        break;
+                    }
+                    case opcode::_load_boxed: {
+                        object* v = static_cast<cell*>(stack[f->base + read_u16(ip)])->get();
+                        ip += 2;
+                        if (!v) {
+                            tools::fail("internal error: a variable was read before it was assigned");
+                        }
+                        stack[sp++] = v;
+                        break;
+                    }
+                    case opcode::_store_boxed:
+                        static_cast<cell*>(stack[f->base + read_u16(ip)])->set(stack[--sp]);
+                        ip += 2;
+                        break;
+                    case opcode::_load_free: {
+                        object* v = f->fn->get_cell(read_u16(ip))->get();
+                        ip += 2;
+                        if (!v) {
+                            tools::fail("internal error: a variable was read before it was assigned");
+                        }
+                        stack[sp++] = v;
+                        break;
+                    }
+                    case opcode::_load_global: {
+                        const char* name = f->body->get_name(read_u16(ip));
+                        ip += 2;
+                        const auto it = globals.find(name);
+                        if (it == globals.end()) {
+                            tools::fail("undefined variable '%s'", name);
+                        }
+                        stack[sp++] = it->second;
+                        break;
+                    }
+                    case opcode::_store_global:
+                        globals[f->body->get_name(read_u16(ip))] = stack[--sp];
+                        ip += 2;
+                        break;
+
+                    // ---- Operators ----
+                    case opcode::_unary: {
+                        const unary_op op = static_cast<unary_op>(*ip++);
+                        stack[sp - 1] = stack[sp - 1]->unary(m, op);
+                        break;
+                    }
+                    case opcode::_not:
+                        stack[sp - 1] = boolean::get(!stack[sp - 1]->truthy());
+                        break;
+                    case opcode::_to_bool:
+                        stack[sp - 1] = boolean::get(stack[sp - 1]->truthy());
+                        break;
+                    case opcode::_binary: {
+                        const binary_op op = static_cast<binary_op>(*ip++);
+                        object* rhs = stack[--sp];
+                        stack[sp - 1] = stack[sp - 1]->binary(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_assign_op: {
+                        const binary_op op = static_cast<binary_op>(*ip++);
+                        object* rhs = stack[--sp];
+                        stack[sp - 1] = stack[sp - 1]->assign_op(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_eq: {
+                        object* rhs = stack[--sp];
+                        stack[sp - 1] = boolean::get(stack[sp - 1]->equals(rhs));
+                        break;
+                    }
+                    case opcode::_ne: {
+                        object* rhs = stack[--sp];
+                        stack[sp - 1] = boolean::get(!stack[sp - 1]->equals(rhs));
+                        break;
+                    }
+                    case opcode::_compare: {
+                        const compare_op op = static_cast<compare_op>(*ip++);
+                        object* rhs = stack[--sp];
+                        stack[sp - 1] = boolean::get(stack[sp - 1]->compare(op, rhs));
+                        break;
+                    }
+
+                    // ---- Dictionaries, indexing and members ----
+                    case opcode::_build_dict: {
+                        const size_t pairs = read_u16(ip);
+                        ip += 2;
+                        dict* d = heap.make<dict>();
+                        object** items = &stack[sp - 2 * pairs];
+                        for (size_t i = 0; i < pairs; ++i) {
+                            d->set(m, items[2 * i], items[2 * i + 1]);
+                        }
+                        sp -= 2 * pairs;
+                        stack[sp++] = d;
+                        break;
+                    }
+                    case opcode::_get_index: {
+                        object* key = stack[--sp];
+                        stack[sp - 1] = stack[sp - 1]->get_index(m, key);
+                        break;
+                    }
+                    case opcode::_set_index: {
+                        object* value = stack[--sp];
+                        object* key = stack[--sp];
+                        object* target = stack[--sp];
+                        target->set_index(m, key, value);
+                        break;
+                    }
+                    case opcode::_get_attr: {
+                        const char* name = f->body->get_name(read_u16(ip));
+                        ip += 2;
+                        stack[sp - 1] = stack[sp - 1]->get_attr(m, name);
+                        break;
+                    }
+                    case opcode::_set_attr: {
+                        const char* name = f->body->get_name(read_u16(ip));
+                        ip += 2;
+                        object* value = stack[--sp];
+                        object* target = stack[--sp];
+                        target->set_attr(m, name, value);
+                        break;
+                    }
+                    case opcode::_dup:
+                        stack[sp] = stack[sp - 1];
+                        sp++;
+                        break;
+                    case opcode::_dup2:
+                        stack[sp] = stack[sp - 2];
+                        stack[sp + 1] = stack[sp - 1];
+                        sp += 2;
+                        break;
+                    case opcode::_pop:
+                        sp--;
+                        break;
+
+                    // ---- Calls ----
+                    case opcode::_call: {
+                        const size_t argc = *ip++;
+                        object* callee = stack[sp - argc - 1];
+                        if (function* fn = dynamic_cast<function*>(callee)) {
+                            maybe_collect();
+                            f->ip = ip;
+                            enter(fn->body(), fn, argc);
+                            f = &frames.back();
+                            ip = f->ip;
+                        } else {
+                            object* result = callee->call(m, &stack[sp - argc], argc);
+                            sp -= argc + 1;
+                            stack[sp++] = result;
+                        }
+                        break;
+                    }
+                    case opcode::_call_method: {
+                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t argc = ip[2];
+                        ip += 3;
+                        object* result = stack[sp - argc - 1]->call_method(m, name, &stack[sp - argc], argc);
+                        sp -= argc + 1;
+                        stack[sp++] = result;
+                        break;
+                    }
+                    case opcode::_make_function: {
+                        object* c = nullptr;
+                        f->body->get_constant(c, read_u16(ip));
+                        const size_t count = ip[2];
+                        ip += 3;
+                        cell* cells[255];
+                        for (size_t i = 0; i < count; ++i, ip += 3) {
+                            const size_t index = read_u16(ip + 1);
+                            cells[i] = ip[0] == static_cast<uint8_t>(capture_kind::_boxed)
+                                ? static_cast<cell*>(stack[f->base + index])
+                                : f->fn->get_cell(index);
+                        }
+                        stack[sp++] = heap.make<function>(static_cast<code*>(c), cells, count);
+                        break;
+                    }
+                    case opcode::_return: {
+                        object* result = stack[--sp];
+                        sp = f->base - 1;               // the callee goes too
+                        frames.pop_back();
+                        if (frames.size() == stop_depth) {
+                            return result;
+                        }
+                        stack[sp++] = result;
+                        f = &frames.back();
+                        ip = f->ip;
+                        break;
+                    }
+
+                    // ---- Jumps ----
+                    case opcode::_jump: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        if (target <= start) {
+                            maybe_collect();            // a jump back is a loop
+                        }
+                        ip = target;
+                        break;
+                    }
+                    case opcode::_jump_if_false: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        ip = stack[--sp]->truthy() ? ip + 4 : target;
+                        break;
+                    }
+                    case opcode::_jump_if_false_or_pop: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        if (stack[sp - 1]->truthy()) {
+                            sp--;
+                            ip += 4;
+                        } else {
+                            ip = target;
+                        }
+                        break;
+                    }
+                    case opcode::_jump_if_true_or_pop: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        if (stack[sp - 1]->truthy()) {
+                            ip = target;
+                        } else {
+                            sp--;
+                            ip += 4;
+                        }
+                        break;
+                    }
+                    default:
+                        tools::fail("internal error: bad instruction %d", static_cast<int>(start[0]));
+                    }
+                }
+            } catch (const runtime_error&) {
+                f->ip = start + 1;                      // so that the line of this instruction is found
+                while (frames.size() > stop_depth) {
+                    add_to_trace(frames.back());
+                    frames.pop_back();
+                }
+                throw;
+            }
+        }
     };
 
-    vm::vm() : impl(new _vm()) {
+    vm::vm() : impl(new _vm(*this)) {
+        // Shared by all vms and outside the collector, like true, false and null:
+        // nothing refers to it that the collector would have to follow.
+        static native_function print_function("print", native_print);
+        impl->globals["print"] = &print_function;
     }
     vm::~vm() {
         delete impl;
     }
     gc& vm::heap() {
         return impl->heap;
+    }
+    void vm::set_global(const char* name, object* value) {
+        impl->globals[name] = value;
+    }
+    object* vm::get_global(const char* name) const {
+        const auto it = impl->globals.find(name);
+        return it == impl->globals.end() ? nullptr : it->second;
+    }
+    void vm::set_output(output_callback fn, void* user) {
+        impl->out = fn;
+        impl->out_user = user;
+    }
+    void vm::write(const char* text, size_t size) {
+        if (impl->out) {
+            impl->out(text, size, impl->out_user);
+        } else {
+            std::fwrite(text, 1, size, stdout);
+        }
+    }
+    bool vm::run(code* program) {
+        _vm& v = *impl;
+        v.error.clear();
+        v.error_line = 0;
+        v.trace.clear();
+        v.ensure_stack();
+        v.sp = 0;
+        v.frames.clear();
+        try {
+            v.stack[v.sp++] = null::get();              // where the callee would be
+            v.enter(program, nullptr, 0);
+            v.execute(0);
+        } catch (const runtime_error& e) {
+            v.error = e.what();
+            // A runaway recursion has thousands of frames: keep the innermost
+            // and the outermost ones, which are the ones that tell something.
+            constexpr size_t KEEP = 10;
+            const size_t count = v.trace.size();
+            for (size_t i = 0; i < count; ++i) {
+                if (count > 2 * KEEP && i == KEEP) {
+                    v.error += "\n  ... " + std::to_string(count - 2 * KEEP) + " more frames ...";
+                    i = count - KEEP - 1;
+                    continue;
+                }
+                v.error += "\n" + v.trace[i];
+            }
+            v.sp = 0;
+            v.frames.clear();
+            return false;
+        }
+        v.sp = 0;
+        return true;
+    }
+    const char* vm::error_message() const {
+        return impl->error.c_str();
+    }
+    size_t vm::error_line() const {
+        return impl->error_line;
+    }
+    object* vm::call_function(function* fn, object** args, size_t argc) {
+        _vm& v = *impl;
+        v.ensure_stack();
+        if (v.frames.empty()) {
+            v.trace.clear();                            // a call from outside any program
+        }
+        if (v.sp + argc + 1 > _vm::STACK_SLOTS) {
+            tools::fail("stack overflow");
+        }
+        const size_t callee_index = v.sp;
+        const size_t depth = v.frames.size();
+        v.stack[v.sp++] = fn;
+        for (size_t i = 0; i < argc; ++i) {
+            v.stack[v.sp++] = args[i];
+        }
+        const _vm::native_guard guard(v);
+        try {
+            v.enter(fn->body(), fn, argc);
+            return v.execute(depth);
+        } catch (...) {
+            v.sp = callee_index;
+            throw;
+        }
     }
 }

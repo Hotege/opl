@@ -85,6 +85,30 @@ namespace opl {
         void set_local_count(size_t count);
         size_t local_count() const;
 
+        // ---- Operand stack ----
+        /**
+         * @brief The deepest the operand stack gets while the body runs,
+         *        worked out by the compiler. The vm checks it once when it
+         *        enters the body, so no instruction has to check for overflow.
+         */
+        void set_stack_size(size_t size);
+        size_t stack_size() const;
+
+        // ---- Source lines ----
+        /**
+         * @brief Records that the instruction at offset, and the ones after it
+         *        up to the next record, come from the given source line.
+         *
+         * Offsets must not decrease from one call to the next. A call that
+         * repeats the line of the previous record adds nothing.
+         */
+        void add_line(size_t offset, size_t line);
+        /**
+         * @brief The source line (1-based) of the instruction at offset, or 0
+         *        if no line was recorded for it.
+         */
+        size_t line_at(size_t offset) const;
+
         const char* type_name() const override;
         void trace(gc& g) override;                 // every constant
     private:

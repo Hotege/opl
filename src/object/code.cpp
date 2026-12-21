@@ -8,6 +8,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace opl {
@@ -21,6 +22,9 @@ namespace opl {
         std::unordered_map<std::string, size_t> name_index;     // name -> position in names
         std::vector<std::string> parameters;
         size_t locals = 0;
+        size_t stack = 0;
+        // (offset, line) records, by increasing offset.
+        std::vector<std::pair<size_t, size_t>> lines;
     };
 
     code::code(const char* _name) : impl(new _code()) {
@@ -93,6 +97,29 @@ namespace opl {
     }
     size_t code::local_count() const {
         return impl->locals;
+    }
+    void code::set_stack_size(size_t size) {
+        impl->stack = size;
+    }
+    size_t code::stack_size() const {
+        return impl->stack;
+    }
+    void code::add_line(size_t offset, size_t line) {
+        if (!impl->lines.empty() && impl->lines.back().second == line) {
+            return;
+        }
+        impl->lines.emplace_back(offset, line);
+    }
+    size_t code::line_at(size_t offset) const {
+        // The last record whose offset is not above the given one.
+        size_t line = 0;
+        for (const auto& record : impl->lines) {
+            if (record.first > offset) {
+                break;
+            }
+            line = record.second;
+        }
+        return line;
     }
     const char* code::type_name() const {
         return "code";

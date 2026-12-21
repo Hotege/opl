@@ -1,6 +1,1096 @@
 /**
  * @file compiler.cpp
- * @brief Implementation file for the compiler. Only includes the header for now.
+ * @brief Compiler implementation.
+ *
+ * Compiling takes two passes over the syntax tree.
+ *
+ * The scoper resolves every variable. It follows the scope rules in
+ * compiler.h: it keeps a stack of blocks per function, declares a variable at
+ * its first assignment, and for every name it finds out whether the name is a
+ * local, a variable captured from an outer function, or a global. A variable
+ * that an inner function reads is marked as captured, which is why this has to
+ * be known for the whole program before the first instruction is written: the
+ * instructions that touch a captured variable differ from the others, and the
+ * declaration comes long before the inner function.
+ *
+ * The generator then walks the tree again and writes the instructions, with
+ * the answers of the scoper looked up by node id.
+ *
+ * Both passes recurse on the syntax tree, whose depth the parser limits. An
+ * error is thrown as compile_error and caught in _compiler::run(), so the
+ * exception never leaves the library.
  */
 
 #include <opl/compiler.h>
+#include <opl/opcode.h>
+#include <opl/vm.h>
+#include <opl/object/code.h>
+#include <opl/object/fixed.h>
+#include <opl/object/integer.h>
+#include <opl/object/string.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace opl {
+    namespace {
+        using tt = lexer::token_type;
+        using nt = parser::node_type;
+
+        constexpr size_t NONE = static_cast<size_t>(-1);
+        constexpr size_t MAX_ENTRIES = 65536;   // what a u16 operand can number: slots, constants, names
+        constexpr size_t MAX_BYTE = 255;        // what a u8 operand can count: arguments, captures
+
+        struct compile_error {
+            std::string message;
+            size_t pos;             // byte offset in the source
+        };
+        [[noreturn]] void fail(const std::string& message, size_t pos) {
+            throw compile_error{ message, pos };
+        }
+
+        // ---- Access to the tokens and the tree ----
+        class source {
+        public:
+            const lexer& lex;
+            const parser& par;
+        public:
+            source(const lexer& _lex, const parser& _par) : lex(_lex), par(_par) {
+                // A line starts after \n, after \r\n, and after a lone \r.
+                const char* text = lex.source_data();
+                const size_t size = lex.source_size();
+                line_starts.push_back(0);
+                for (size_t i = 0; i < size; ++i) {
+                    if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= size || text[i + 1] != '\n'))) {
+                        line_starts.push_back(i + 1);
+                    }
+                }
+            }
+            parser::node node_of(size_t id) const {
+                parser::node n{};
+                par.get_node(n, id);
+                return n;
+            }
+            size_t child_of(size_t id, size_t index) const {
+                size_t c = 0;
+                par.get_child(c, id, index);
+                return c;
+            }
+            lexer::token token_at(size_t index) const {
+                lexer::token t{};
+                lex.get_token(t, index);
+                return t;
+            }
+            std::string text_of(size_t token_index) const {
+                const lexer::token t = token_at(token_index);
+                return std::string(lex.source_data() + t.pos, t.len);
+            }
+            // The byte offset of the main token of a node.
+            size_t pos_of(size_t id) const {
+                return token_at(node_of(id).token).pos;
+            }
+            // The 1-based line that a byte offset is on.
+            size_t line_of(size_t pos) const {
+                return static_cast<size_t>(
+                    std::upper_bound(line_starts.begin(), line_starts.end(), pos) - line_starts.begin());
+            }
+        private:
+            std::vector<size_t> line_starts;
+        };
+
+        // ---- Results of the scoper ----
+
+        // One variable of the program.
+        struct variable {
+            std::string name;
+            size_t function = 0;    // index of the function it belongs to; 0 is the program
+            size_t slot = 0;        // number of its local slot, unused for a global
+            bool global = false;    // a variable of the outermost block of the program
+            bool captured = false;  // an inner function reads it, so it lives in a cell
+        };
+        // A cell that a function keeps for one variable of an outer function.
+        struct free_ref {
+            capture_kind kind;      // where the function that defines this one gets it from:
+            size_t index;           //   a boxed slot of it, or one of its own free variables
+        };
+        struct function_info {
+            size_t parent = NONE;                                   // the function it is defined in
+            std::vector<std::map<std::string, size_t>> scopes;      // visible names -> variable ids, innermost last
+            size_t slot_count = 0;
+            std::vector<size_t> params;                             // variable ids, in order
+            std::vector<free_ref> frees;
+            std::map<size_t, size_t> free_index;                    // variable id -> number among frees
+        };
+        enum class bind_kind {
+            _none,
+            _local,         // a slot of the current frame
+            _free,          // a cell of the current function
+            _global,        // found by name
+        };
+        // What a name refers to. The scoper stores one for every _name node that
+        // is read, and one for every _assign node whose target is a name and for
+        // every _function node (the store of the function into its name).
+        struct binding {
+            bind_kind kind = bind_kind::_none;
+            size_t var = NONE;          // the variable, for _local and _global
+            size_t index = 0;           // the number of the free variable, for _free
+            bool declares = false;      // a store that makes the variable
+        };
+
+        // ---- Pass 1: scopes ----
+        class scoper {
+        public:
+            std::vector<variable> vars;
+            std::vector<function_info> funcs;       // [0] is the program
+            std::vector<binding> bindings;          // by node id
+            std::vector<size_t> func_of_node;       // by id of a _function node
+        public:
+            explicit scoper(const source& _s) : s(_s) {
+            }
+            void run() {
+                bindings.assign(s.par.node_count(), binding());
+                func_of_node.assign(s.par.node_count(), NONE);
+                function_info program;
+                program.scopes.emplace_back();
+                funcs.push_back(program);
+                cur = 0;
+                analyze_block(s.par.root(), false);
+            }
+        private:
+            const source& s;
+            size_t cur = 0;                         // the function being analyzed
+
+            // The variable that a name means in function f, looking only at f.
+            size_t find_visible(size_t f, const std::string& name) const {
+                const auto& scopes = funcs[f].scopes;
+                for (size_t i = scopes.size(); i-- > 0;) {
+                    const auto it = scopes[i].find(name);
+                    if (it != scopes[i].end()) {
+                        return it->second;
+                    }
+                }
+                return NONE;
+            }
+            binding existing(size_t v) const {
+                binding b;
+                b.kind = vars[v].global ? bind_kind::_global : bind_kind::_local;
+                b.var = v;
+                return b;
+            }
+            // The number of variable v among the free variables of function f.
+            // Makes it, and the ones of the functions between f and the owner of
+            // v, when f has not used it yet.
+            size_t free_of(size_t f, size_t v, size_t pos) {
+                const auto found = funcs[f].free_index.find(v);
+                if (found != funcs[f].free_index.end()) {
+                    return found->second;
+                }
+                free_ref ref;
+                if (funcs[f].parent == vars[v].function) {
+                    ref = { capture_kind::_boxed, vars[v].slot };
+                } else {
+                    ref = { capture_kind::_free, free_of(funcs[f].parent, v, pos) };
+                }
+                if (funcs[f].frees.size() >= MAX_BYTE) {
+                    fail("Too many variables of outer functions are used in one function", pos);
+                }
+                funcs[f].frees.push_back(ref);
+                funcs[f].free_index[v] = funcs[f].frees.size() - 1;
+                return funcs[f].frees.size() - 1;
+            }
+            // A name that is read.
+            binding resolve_read(const std::string& name, size_t pos) {
+                const size_t own = find_visible(cur, name);
+                if (own != NONE) {
+                    return existing(own);
+                }
+                for (size_t f = funcs[cur].parent; f != NONE; f = funcs[f].parent) {
+                    const size_t v = find_visible(f, name);
+                    if (v == NONE) {
+                        continue;
+                    }
+                    binding b;
+                    if (vars[v].global) {
+                        b.kind = bind_kind::_global;
+                        b.var = v;
+                    } else {
+                        vars[v].captured = true;
+                        b.kind = bind_kind::_free;
+                        b.var = v;
+                        b.index = free_of(cur, v, pos);
+                    }
+                    return b;
+                }
+                binding b;                          // not made anywhere yet: a global, if one exists
+                b.kind = bind_kind::_global;
+                return b;
+            }
+            // A name that is assigned with =, and the name of a function statement.
+            binding resolve_store(const std::string& name, size_t pos) {
+                const size_t own = find_visible(cur, name);
+                if (own != NONE) {
+                    return existing(own);
+                }
+                variable var;
+                var.name = name;
+                var.function = cur;
+                if (cur == 0 && funcs[0].scopes.size() == 1) {
+                    var.global = true;
+                } else {
+                    if (funcs[cur].slot_count >= MAX_ENTRIES) {
+                        fail("Too many variables in one function", pos);
+                    }
+                    var.slot = funcs[cur].slot_count++;
+                }
+                vars.push_back(var);
+                const size_t id = vars.size() - 1;
+                funcs[cur].scopes.back()[name] = id;
+                binding b = existing(id);
+                b.declares = true;
+                return b;
+            }
+
+            void analyze_block(size_t id, bool opens_scope) {
+                if (opens_scope) {
+                    funcs[cur].scopes.emplace_back();
+                }
+                const parser::node n = s.node_of(id);
+                for (size_t i = 0; i < n.child_count; ++i) {
+                    analyze_statement(s.child_of(id, i));
+                }
+                if (opens_scope) {
+                    funcs[cur].scopes.pop_back();
+                }
+            }
+            void analyze_statement(size_t id) {
+                const parser::node n = s.node_of(id);
+                switch (n.type) {
+                case nt::_if:
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        const size_t c = s.child_of(id, i);
+                        if (s.node_of(c).type == nt::_block) {
+                            analyze_block(c, true);
+                        } else {
+                            analyze_expr(c);
+                        }
+                    }
+                    break;
+                case nt::_while:
+                    analyze_expr(s.child_of(id, 0));
+                    analyze_block(s.child_of(id, 1), true);
+                    break;
+                case nt::_function:
+                    analyze_function(id);
+                    break;
+                case nt::_return:
+                    if (n.child_count > 0) {
+                        analyze_expr(s.child_of(id, 0));
+                    }
+                    break;
+                case nt::_assign:
+                    analyze_assign(id);
+                    break;
+                case nt::_expr_stmt:
+                    analyze_expr(s.child_of(id, 0));
+                    break;
+                default:    // _break and _continue
+                    break;
+                }
+            }
+            void analyze_function(size_t id) {
+                const parser::node n = s.node_of(id);
+                // The name is made before the body is looked at, so that the body can see it.
+                bindings[id] = resolve_store(s.text_of(n.token), s.pos_of(id));
+
+                function_info info;
+                info.parent = cur;
+                info.scopes.emplace_back();
+                funcs.push_back(info);
+                const size_t f = funcs.size() - 1;
+                func_of_node[id] = f;
+                const size_t outer = cur;
+                cur = f;
+
+                const size_t params = s.child_of(id, 0);
+                const size_t count = s.node_of(params).child_count;
+                if (count > MAX_BYTE) {
+                    fail("Too many parameters", s.pos_of(params));
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const size_t p = s.child_of(params, i);
+                    const std::string name = s.text_of(s.node_of(p).token);
+                    if (funcs[f].scopes[0].count(name)) {
+                        fail("Duplicate parameter '" + name + "'", s.pos_of(p));
+                    }
+                    variable var;
+                    var.name = name;
+                    var.function = f;
+                    var.slot = funcs[f].slot_count++;
+                    vars.push_back(var);
+                    funcs[f].scopes[0][name] = vars.size() - 1;
+                    funcs[f].params.push_back(vars.size() - 1);
+                }
+                // The body shares the scope of the parameters.
+                analyze_block(s.child_of(id, 1), false);
+                cur = outer;
+            }
+            void analyze_assign(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t target = s.child_of(id, 0);
+                const size_t value = s.child_of(id, 1);
+                const parser::node t = s.node_of(target);
+                if (t.type != nt::_name) {
+                    analyze_expr(target);       // the object, and the subscript of an index
+                    analyze_expr(value);
+                    return;
+                }
+                const std::string name = s.text_of(t.token);
+                analyze_expr(value);            // the new variable is not visible in it
+                if (s.token_at(n.token).type == tt::_assign) {
+                    bindings[id] = resolve_store(name, s.pos_of(target));
+                    return;
+                }
+                const size_t v = find_visible(cur, name);
+                if (v == NONE) {
+                    const std::string op = s.text_of(n.token);
+                    if (cur == 0) {
+                        fail("Cannot apply '" + op + "' to '" + name + "': it has not been assigned yet", s.pos_of(target));
+                    }
+                    fail("Cannot apply '" + op + "' to '" + name + "': it is not a variable of this function "
+                        "(an assignment in a function creates a local variable)", s.pos_of(target));
+                }
+                bindings[id] = existing(v);
+            }
+            void analyze_expr(size_t id) {
+                const parser::node n = s.node_of(id);
+                switch (n.type) {
+                case nt::_name:
+                    bindings[id] = resolve_read(s.text_of(n.token), s.pos_of(id));
+                    break;
+                case nt::_literal:
+                    break;
+                default:
+                    // _unary, _binary, _call, _index, _member and _dict: every child is an
+                    // expression. For a _member the child is the object, the name is not one.
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        analyze_expr(s.child_of(id, i));
+                    }
+                    break;
+                }
+            }
+        };
+
+        // ---- Literals ----
+        struct number {
+            bool is_fixed = false;
+            int64_t integer = 0;
+            double fixed = 0;
+        };
+        number parse_number(const std::string& text) {
+            number v;
+            if (text.find_first_of(".eE") != std::string::npos) {
+                v.is_fixed = true;
+                v.fixed = std::strtod(text.c_str(), nullptr);   // not stod: that throws on 1e400
+            } else {
+                uint64_t u = 0;                                 // unsigned, so it wraps without UB
+                for (const char ch : text) {
+                    u = u * 10 + static_cast<uint64_t>(ch - '0');
+                }
+                v.integer = static_cast<int64_t>(u);
+            }
+            return v;
+        }
+        int hex_value(char ch) {
+            if (ch >= '0' && ch <= '9') {
+                return ch - '0';
+            }
+            if (ch >= 'a' && ch <= 'f') {
+                return ch - 'a' + 10;
+            }
+            if (ch >= 'A' && ch <= 'F') {
+                return ch - 'A' + 10;
+            }
+            return -1;
+        }
+        // The bytes of a string literal. The token includes the quotes.
+        std::string decode_string(const lexer& lex, const lexer::token& t) {
+            const char* p = lex.source_data() + t.pos;
+            std::string out;
+            for (size_t i = 1; i + 1 < t.len; ++i) {
+                if (p[i] != '\\') {
+                    out.push_back(p[i]);
+                    continue;
+                }
+                const size_t at = t.pos + i;                    // where the backslash is
+                ++i;
+                if (i + 1 >= t.len) {
+                    fail("Invalid escape sequence", at);
+                }
+                switch (p[i]) {
+                case 'n':   out.push_back('\n'); break;
+                case 't':   out.push_back('\t'); break;
+                case 'r':   out.push_back('\r'); break;
+                case '0':   out.push_back('\0'); break;
+                case '\\':  out.push_back('\\'); break;
+                case '"':   out.push_back('"'); break;
+                case '\'':  out.push_back('\''); break;
+                case 'x': {
+                    const int hi = i + 2 < t.len ? hex_value(p[i + 1]) : -1;
+                    const int lo = i + 2 < t.len ? hex_value(p[i + 2]) : -1;
+                    if (hi < 0 || lo < 0) {
+                        fail("Invalid escape sequence '\\x': two hexadecimal digits must follow", at);
+                    }
+                    out.push_back(static_cast<char>(hi * 16 + lo));
+                    i += 2;
+                    break;
+                }
+                default:
+                    fail(std::string("Invalid escape sequence '\\") + p[i] + "'", at);
+                }
+            }
+            return out;
+        }
+
+        // ---- Operators ----
+        // The binary_op of an arithmetic or bitwise operator token, plain or compound.
+        bool to_binary_op(tt type, binary_op& op) {
+            switch (type) {
+            case tt::_add:      case tt::_s_add:        op = binary_op::_add; return true;
+            case tt::_sub:      case tt::_s_sub:        op = binary_op::_sub; return true;
+            case tt::_mul:      case tt::_s_mul:        op = binary_op::_mul; return true;
+            case tt::_div:      case tt::_s_div:        op = binary_op::_div; return true;
+            case tt::_i_div:    case tt::_s_i_div:      op = binary_op::_i_div; return true;
+            case tt::_mod:      case tt::_s_mod:        op = binary_op::_mod; return true;
+            case tt::_pow:      case tt::_s_pow:        op = binary_op::_pow; return true;
+            case tt::_b_and:    case tt::_s_b_and:      op = binary_op::_b_and; return true;
+            case tt::_b_or:     case tt::_s_b_or:       op = binary_op::_b_or; return true;
+            case tt::_b_xor:    case tt::_s_b_xor:      op = binary_op::_b_xor; return true;
+            case tt::_l_shift:  case tt::_s_l_shift:    op = binary_op::_l_shift; return true;
+            case tt::_r_shift:  case tt::_s_r_shift:    op = binary_op::_r_shift; return true;
+            default:                                    return false;
+            }
+        }
+        bool to_compare_op(tt type, compare_op& op) {
+            switch (type) {
+            case tt::_lt:   op = compare_op::_lt; return true;
+            case tt::_le:   op = compare_op::_le; return true;
+            case tt::_gt:   op = compare_op::_gt; return true;
+            case tt::_ge:   op = compare_op::_ge; return true;
+            default:        return false;
+            }
+        }
+
+        // ---- Pass 2: instructions ----
+        class generator {
+        public:
+            generator(vm& _m, const source& _s, const scoper& _sc) : m(_m), s(_s), sc(_sc) {
+            }
+            // Compiles the program and returns its code.
+            code* run() {
+                return generate("<main>", 0, NONE, s.par.root());
+            }
+        private:
+            vm& m;
+            const source& s;
+            const scoper& sc;
+
+            struct loop {
+                size_t top;                     // where continue goes
+                std::vector<size_t> breaks;     // the operands of the jumps of break, to patch
+            };
+            // The code that is being written, and what is known about it.
+            struct frame {
+                code* out = nullptr;
+                size_t func = 0;
+                int depth = 0;                  // operand stack depth at the end of the code so far
+                int max_depth = 0;
+                std::vector<loop> loops;
+                std::map<std::string, size_t> constants;    // value -> index, to share constants
+            };
+            frame* fr = nullptr;
+
+            // ---- Writing instructions ----
+            size_t emit_bytes(const std::vector<uint8_t>& ins, size_t pos) {
+                const size_t at = fr->out->byte_count();
+                for (const uint8_t b : ins) {
+                    fr->out->emit(b);
+                }
+                fr->depth += stack_effect(ins.data());
+                if (fr->depth < 0) {
+                    fail("Internal error: the operand stack would underflow", pos);
+                }
+                fr->max_depth = std::max(fr->max_depth, fr->depth);
+                return at;
+            }
+            size_t emit(opcode op, size_t pos) {
+                return emit_bytes({ static_cast<uint8_t>(op) }, pos);
+            }
+            size_t emit_u8(opcode op, size_t v, size_t pos) {
+                return emit_bytes({ static_cast<uint8_t>(op), static_cast<uint8_t>(v) }, pos);
+            }
+            size_t emit_u16(opcode op, size_t v, size_t pos) {
+                return emit_bytes({ static_cast<uint8_t>(op),
+                    static_cast<uint8_t>(v & 0xff), static_cast<uint8_t>(v >> 8) }, pos);
+            }
+            // Writes a jump whose target is not known yet. Returns the offset of
+            // its operand, for patch_jump().
+            size_t emit_jump(opcode op, size_t pos) {
+                return emit_bytes({ static_cast<uint8_t>(op), 0, 0, 0, 0 }, pos) + 1;
+            }
+            void write_target(size_t operand, size_t target) {
+                for (size_t i = 0; i < 4; ++i) {
+                    fr->out->patch(operand + i, static_cast<uint8_t>((target >> (8 * i)) & 0xff));
+                }
+            }
+            // Makes the jump go to the next instruction that is written.
+            void patch_jump(size_t operand) {
+                write_target(operand, fr->out->byte_count());
+            }
+            void emit_jump_to(opcode op, size_t target, size_t pos) {
+                write_target(emit_jump(op, pos), target);
+            }
+            // Records the source line of the next instruction.
+            void mark(size_t id) {
+                fr->out->add_line(fr->out->byte_count(), s.line_of(s.pos_of(id)));
+            }
+
+            // ---- Tables of the current code ----
+            // Adds a constant. A key makes it shareable: the next constant with the
+            // same key is this one.
+            size_t add_constant(object* value, size_t pos, const std::string* key = nullptr) {
+                if (fr->out->constant_count() >= MAX_ENTRIES) {
+                    fail("Too many constants in one function", pos);
+                }
+                const size_t index = fr->out->add_constant(value);
+                if (key) {
+                    fr->constants[*key] = index;
+                }
+                return index;
+            }
+            size_t integer_constant(int64_t v, size_t pos) {
+                const std::string key = "i" + std::to_string(v);
+                const auto it = fr->constants.find(key);
+                return it != fr->constants.end() ? it->second
+                    : add_constant(m.heap().make<integer>(v), pos, &key);
+            }
+            size_t fixed_constant(double v, size_t pos) {
+                uint64_t bits = 0;
+                std::memcpy(&bits, &v, sizeof(bits));           // so that 0.0 and -0.0 stay apart
+                const std::string key = "f" + std::to_string(bits);
+                const auto it = fr->constants.find(key);
+                return it != fr->constants.end() ? it->second
+                    : add_constant(m.heap().make<fixed>(v), pos, &key);
+            }
+            size_t string_constant(const std::string& bytes, size_t pos) {
+                const std::string key = "s" + bytes;
+                const auto it = fr->constants.find(key);
+                return it != fr->constants.end() ? it->second
+                    : add_constant(m.heap().make<string>(bytes.data(), bytes.size()), pos, &key);
+            }
+            size_t name_index(const std::string& name, size_t pos) {
+                const size_t index = fr->out->add_name(name.c_str());
+                if (index >= MAX_ENTRIES) {
+                    fail("Too many names in one function", pos);
+                }
+                return index;
+            }
+
+            // ---- Variables ----
+            bool boxed(const binding& b) const {
+                return b.kind == bind_kind::_local && sc.vars[b.var].captured;
+            }
+            void load_var(const binding& b, const std::string& name, size_t pos) {
+                switch (b.kind) {
+                case bind_kind::_local:
+                    emit_u16(boxed(b) ? opcode::_load_boxed : opcode::_load_local, sc.vars[b.var].slot, pos);
+                    break;
+                case bind_kind::_free:
+                    emit_u16(opcode::_load_free, b.index, pos);
+                    break;
+                case bind_kind::_global:
+                    emit_u16(opcode::_load_global, name_index(name, pos), pos);
+                    break;
+                default:
+                    fail("Internal error: a name was not resolved", pos);
+                }
+            }
+            void store_var(const binding& b, const std::string& name, size_t pos) {
+                switch (b.kind) {
+                case bind_kind::_local:
+                    emit_u16(boxed(b) ? opcode::_store_boxed : opcode::_store_local, sc.vars[b.var].slot, pos);
+                    break;
+                case bind_kind::_global:
+                    emit_u16(opcode::_store_global, name_index(name, pos), pos);
+                    break;
+                default:
+                    fail("Internal error: a store to a variable that cannot be assigned", pos);
+                }
+            }
+            // When a statement makes a variable that an inner function captures,
+            // the variable gets a new cell. That happens every time the statement
+            // runs, so a variable made in a loop is a new one in every round.
+            void begin_declaration(const binding& b, size_t pos) {
+                if (b.declares && boxed(b)) {
+                    emit_u16(opcode::_new_cell, sc.vars[b.var].slot, pos);
+                }
+            }
+
+            // ---- Functions ----
+            // Makes the code of the program (params == NONE) or of a function.
+            code* generate(const std::string& name, size_t func, size_t params, size_t body) {
+                code* c = m.heap().make<code>(name.c_str());
+                frame f;
+                f.out = c;
+                f.func = func;
+                frame* saved = fr;
+                fr = &f;
+                const size_t pos = s.pos_of(body);
+
+                if (params != NONE) {
+                    const size_t count = s.node_of(params).child_count;
+                    for (size_t i = 0; i < count; ++i) {
+                        c->add_parameter(s.text_of(s.node_of(s.child_of(params, i)).token).c_str());
+                    }
+                }
+                // An argument that an inner function reads moves into a cell.
+                for (const size_t v : sc.funcs[func].params) {
+                    if (sc.vars[v].captured) {
+                        emit_u16(opcode::_box_local, sc.vars[v].slot, pos);
+                    }
+                }
+                gen_block(body);
+                emit(opcode::_load_null, pos);
+                emit(opcode::_return, pos);
+
+                c->set_local_count(sc.funcs[func].slot_count);
+                c->set_stack_size(static_cast<size_t>(f.max_depth));
+                fr = saved;
+                return c;
+            }
+            void gen_function(size_t id) {
+                const parser::node n = s.node_of(id);
+                const std::string name = s.text_of(n.token);
+                const size_t pos = s.pos_of(id);
+                const size_t f = sc.func_of_node[id];
+                const binding& b = sc.bindings[id];
+
+                code* body = generate(name, f, s.child_of(id, 0), s.child_of(id, 1));
+                const size_t index = add_constant(body, pos);
+
+                mark(id);
+                // The cell must be there before the function captures it, which is
+                // how a function that calls itself finds itself.
+                begin_declaration(b, pos);
+                const std::vector<free_ref>& frees = sc.funcs[f].frees;
+                std::vector<uint8_t> ins = { static_cast<uint8_t>(opcode::_make_function),
+                    static_cast<uint8_t>(index & 0xff), static_cast<uint8_t>(index >> 8),
+                    static_cast<uint8_t>(frees.size()) };
+                for (const free_ref& ref : frees) {
+                    ins.push_back(static_cast<uint8_t>(ref.kind));
+                    ins.push_back(static_cast<uint8_t>(ref.index & 0xff));
+                    ins.push_back(static_cast<uint8_t>(ref.index >> 8));
+                }
+                emit_bytes(ins, pos);
+                store_var(b, name, pos);
+            }
+
+            // ---- Statements ----
+            void gen_block(size_t id) {
+                const parser::node n = s.node_of(id);
+                for (size_t i = 0; i < n.child_count; ++i) {
+                    gen_statement(s.child_of(id, i));
+                    if (fr->depth != 0) {
+                        fail("Internal error: a statement left values on the operand stack", s.pos_of(id));
+                    }
+                }
+            }
+            void gen_statement(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                mark(id);
+                switch (n.type) {
+                case nt::_if:
+                    gen_if(id);
+                    break;
+                case nt::_while:
+                    gen_while(id);
+                    break;
+                case nt::_function:
+                    gen_function(id);
+                    break;
+                case nt::_break:
+                    fr->loops.back().breaks.push_back(emit_jump(opcode::_jump, pos));
+                    break;
+                case nt::_continue:
+                    emit_jump_to(opcode::_jump, fr->loops.back().top, pos);
+                    break;
+                case nt::_return:
+                    if (n.child_count > 0) {
+                        gen_expr(s.child_of(id, 0));
+                    } else {
+                        emit(opcode::_load_null, pos);
+                    }
+                    mark(id);
+                    emit(opcode::_return, pos);
+                    break;
+                case nt::_assign:
+                    gen_assign(id);
+                    break;
+                case nt::_expr_stmt:
+                    gen_expr(s.child_of(id, 0));
+                    emit(opcode::_pop, pos);
+                    break;
+                default:
+                    fail("Internal error: unexpected node in a block", pos);
+                }
+            }
+            // if c1 b1 else if c2 b2 else b3 end:
+            //     c1; JUMP_IF_FALSE n1; b1; JUMP end
+            //   n1: c2; JUMP_IF_FALSE n2; b2; JUMP end
+            //   n2: b3
+            //  end:
+            void gen_if(size_t id) {
+                const size_t pos = s.pos_of(id);
+                const size_t count = s.node_of(id).child_count;
+                std::vector<size_t> ends;
+                size_t i = 0;
+                for (; i + 1 < count; i += 2) {
+                    gen_expr(s.child_of(id, i));
+                    const size_t next = emit_jump(opcode::_jump_if_false, pos);
+                    gen_block(s.child_of(id, i + 1));
+                    if (i + 2 < count) {
+                        ends.push_back(emit_jump(opcode::_jump, pos));
+                    }
+                    patch_jump(next);
+                }
+                if (i < count) {
+                    gen_block(s.child_of(id, i));       // the else branch
+                }
+                for (const size_t e : ends) {
+                    patch_jump(e);
+                }
+            }
+            //  top: c; JUMP_IF_FALSE exit; body; JUMP top
+            // exit:
+            void gen_while(size_t id) {
+                const size_t pos = s.pos_of(id);
+                const size_t top = fr->out->byte_count();
+                gen_expr(s.child_of(id, 0));
+                const size_t exit = emit_jump(opcode::_jump_if_false, pos);
+                fr->loops.push_back({ top, {} });
+                gen_block(s.child_of(id, 1));
+                emit_jump_to(opcode::_jump, top, pos);
+                patch_jump(exit);
+                for (const size_t b : fr->loops.back().breaks) {
+                    patch_jump(b);
+                }
+                fr->loops.pop_back();
+            }
+
+            // The value of a compound assignment, with the current value of the
+            // target on the stack: current -> new. For && and || the right side
+            // is only evaluated when the left side does not decide, and the
+            // result is a boolean.
+            void gen_compound(size_t id, tt op, size_t value) {
+                const size_t pos = s.pos_of(id);
+                if (op == tt::_s_and || op == tt::_s_or) {
+                    const size_t skip = emit_jump(
+                        op == tt::_s_and ? opcode::_jump_if_false_or_pop : opcode::_jump_if_true_or_pop, pos);
+                    gen_expr(value);
+                    patch_jump(skip);
+                    emit(opcode::_to_bool, pos);
+                    return;
+                }
+                binary_op bop = binary_op::_add;
+                to_binary_op(op, bop);
+                gen_expr(value);
+                mark(id);
+                emit_u8(opcode::_assign_op, static_cast<size_t>(bop), pos);
+            }
+            void gen_assign(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                const tt op = s.token_at(n.token).type;
+                const bool plain = (op == tt::_assign);
+                const size_t target = s.child_of(id, 0);
+                const size_t value = s.child_of(id, 1);
+                const parser::node t = s.node_of(target);
+
+                switch (t.type) {
+                case nt::_name: {
+                    const std::string name = s.text_of(t.token);
+                    const binding& b = sc.bindings[id];
+                    if (plain) {
+                        begin_declaration(b, pos);
+                        gen_expr(value);
+                    } else {
+                        load_var(b, name, pos);
+                        gen_compound(id, op, value);
+                    }
+                    mark(id);
+                    store_var(b, name, pos);
+                    break;
+                }
+                case nt::_index: {
+                    gen_expr(s.child_of(target, 0));
+                    gen_expr(s.child_of(target, 1));
+                    if (plain) {
+                        gen_expr(value);
+                    } else {
+                        mark(id);
+                        emit(opcode::_dup2, pos);
+                        emit(opcode::_get_index, pos);
+                        gen_compound(id, op, value);
+                    }
+                    mark(id);
+                    emit(opcode::_set_index, pos);
+                    break;
+                }
+                case nt::_member: {
+                    const size_t name = name_index(s.text_of(t.token), pos);
+                    gen_expr(s.child_of(target, 0));
+                    if (plain) {
+                        gen_expr(value);
+                    } else {
+                        mark(id);
+                        emit(opcode::_dup, pos);
+                        emit_u16(opcode::_get_attr, name, pos);
+                        gen_compound(id, op, value);
+                    }
+                    mark(id);
+                    emit_u16(opcode::_set_attr, name, pos);
+                    break;
+                }
+                default:
+                    fail("Internal error: unexpected assignment target", pos);
+                }
+            }
+
+            // ---- Expressions: each leaves exactly one value on the stack ----
+            void gen_number(const number& v, bool negate, size_t pos) {
+                if (v.is_fixed) {
+                    emit_u16(opcode::_load_const, fixed_constant(negate ? -v.fixed : v.fixed, pos), pos);
+                } else {
+                    // Negating in uint64_t wraps like the negation of the vm does.
+                    const int64_t i = negate
+                        ? static_cast<int64_t>(uint64_t(0) - static_cast<uint64_t>(v.integer)) : v.integer;
+                    emit_u16(opcode::_load_const, integer_constant(i, pos), pos);
+                }
+            }
+            void gen_expr(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                mark(id);
+                switch (n.type) {
+                case nt::_literal: {
+                    const lexer::token t = s.token_at(n.token);
+                    switch (t.type) {
+                    case tt::_number:
+                        gen_number(parse_number(s.text_of(n.token)), false, pos);
+                        break;
+                    case tt::_string:
+                        emit_u16(opcode::_load_string, string_constant(decode_string(s.lex, t), pos), pos);
+                        break;
+                    case tt::_t_flag:
+                        emit(opcode::_load_true, pos);
+                        break;
+                    default:    // _f_flag
+                        emit(opcode::_load_false, pos);
+                        break;
+                    }
+                    break;
+                }
+                case nt::_name:
+                    load_var(sc.bindings[id], s.text_of(n.token), pos);
+                    break;
+                case nt::_unary:
+                    gen_unary(id);
+                    break;
+                case nt::_binary:
+                    gen_binary(id);
+                    break;
+                case nt::_call:
+                    gen_call(id);
+                    break;
+                case nt::_index:
+                    gen_expr(s.child_of(id, 0));
+                    gen_expr(s.child_of(id, 1));
+                    mark(id);
+                    emit(opcode::_get_index, pos);
+                    break;
+                case nt::_member:
+                    gen_expr(s.child_of(id, 0));
+                    mark(id);
+                    emit_u16(opcode::_get_attr, name_index(s.text_of(n.token), pos), pos);
+                    break;
+                case nt::_dict: {
+                    const size_t pairs = n.child_count / 2;
+                    if (pairs >= MAX_ENTRIES) {
+                        fail("Too many entries in a dictionary literal", pos);
+                    }
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        gen_expr(s.child_of(id, i));
+                    }
+                    mark(id);
+                    emit_u16(opcode::_build_dict, pairs, pos);
+                    break;
+                }
+                default:
+                    fail("Internal error: unexpected node in an expression", pos);
+                }
+            }
+            void gen_unary(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                const tt op = s.token_at(n.token).type;
+                const size_t operand = s.child_of(id, 0);
+                if (op == tt::_sub) {
+                    // -5 is one constant, not a negation at run time. Only a literal
+                    // is folded: -2 ** 2 is -(2 ** 2), whose operand is a **.
+                    const parser::node on = s.node_of(operand);
+                    if (on.type == nt::_literal && s.token_at(on.token).type == tt::_number) {
+                        gen_number(parse_number(s.text_of(on.token)), true, pos);
+                        return;
+                    }
+                }
+                gen_expr(operand);
+                mark(id);
+                if (op == tt::_not) {
+                    emit(opcode::_not, pos);
+                } else {
+                    emit_u8(opcode::_unary,
+                        static_cast<size_t>(op == tt::_sub ? unary_op::_neg : unary_op::_b_not), pos);
+                }
+            }
+            void gen_binary(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                const tt op = s.token_at(n.token).type;
+                const size_t left = s.child_of(id, 0);
+                const size_t right = s.child_of(id, 1);
+
+                if (op == tt::_and || op == tt::_or) {
+                    //   left; JUMP_IF_x_OR_POP end; right
+                    // end: TO_BOOL
+                    gen_expr(left);
+                    mark(id);
+                    const size_t end = emit_jump(
+                        op == tt::_and ? opcode::_jump_if_false_or_pop : opcode::_jump_if_true_or_pop, pos);
+                    gen_expr(right);
+                    patch_jump(end);
+                    emit(opcode::_to_bool, pos);
+                    return;
+                }
+                gen_expr(left);
+                gen_expr(right);
+                mark(id);
+                binary_op bop = binary_op::_add;
+                compare_op cop = compare_op::_lt;
+                if (op == tt::_eq) {
+                    emit(opcode::_eq, pos);
+                } else if (op == tt::_ne) {
+                    emit(opcode::_ne, pos);
+                } else if (to_compare_op(op, cop)) {
+                    emit_u8(opcode::_compare, static_cast<size_t>(cop), pos);
+                } else if (to_binary_op(op, bop)) {
+                    emit_u8(opcode::_binary, static_cast<size_t>(bop), pos);
+                } else {
+                    fail("Internal error: unexpected binary operator", pos);
+                }
+            }
+            void gen_call(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                const size_t argc = n.child_count - 1;
+                if (argc > MAX_BYTE) {
+                    fail("Too many arguments in a call", pos);
+                }
+                const size_t callee = s.child_of(id, 0);
+                const parser::node c = s.node_of(callee);
+                if (c.type == nt::_member) {
+                    // x.name(args): a method call. The name is not looked up as a variable.
+                    gen_expr(s.child_of(callee, 0));
+                    for (size_t i = 1; i <= argc; ++i) {
+                        gen_expr(s.child_of(id, i));
+                    }
+                    mark(id);
+                    const size_t name = name_index(s.text_of(c.token), pos);
+                    emit_bytes({ static_cast<uint8_t>(opcode::_call_method),
+                        static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
+                        static_cast<uint8_t>(argc) }, pos);
+                    return;
+                }
+                gen_expr(callee);
+                for (size_t i = 1; i <= argc; ++i) {
+                    gen_expr(s.child_of(id, i));
+                }
+                mark(id);
+                emit_u8(opcode::_call, argc, pos);
+            }
+        };
+    }
+
+    // Internal state of the compiler (the pimpl implementation class).
+    class _compiler {
+    public:
+        vm& machine;
+        const lexer& lex;
+        const parser& par;
+        std::string error;              // error message; empty means no error
+        size_t error_pos = 0;           // byte offset of the error
+        code* program = nullptr;
+    public:
+        _compiler(vm& _vm, const lexer& _lex, const parser& _par)
+            : machine(_vm), lex(_lex), par(_par) {
+        }
+        bool run() {
+            error.clear();
+            error_pos = 0;
+            program = nullptr;
+            if (par.node_count() == 0) {
+                error = "The parser has not parsed a program";
+                return false;
+            }
+            try {
+                const source src(lex, par);
+                scoper scopes(src);
+                scopes.run();
+                generator gen(machine, src, scopes);
+                program = gen.run();
+            } catch (const compile_error& e) {
+                error = e.message;
+                error_pos = e.pos;
+                program = nullptr;
+                return false;
+            }
+            return true;
+        }
+    };
+
+    compiler::compiler(vm& _vm, const lexer& _lex, const parser& _par)
+        : impl(new _compiler(_vm, _lex, _par)) {
+    }
+    compiler::~compiler() {
+        delete impl;
+    }
+    bool compiler::compile() {
+        return impl->run();
+    }
+    bool compiler::has_error() const {
+        return !impl->error.empty();
+    }
+    const char* compiler::error_message() const {
+        return impl->error.c_str();
+    }
+    size_t compiler::error_position() const {
+        return impl->error_pos;
+    }
+    code* compiler::result() const {
+        return impl->program;
+    }
+}

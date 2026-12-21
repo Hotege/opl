@@ -42,15 +42,9 @@ namespace opl {
         const std::string text = std::string("<function ") + body_code->name() + ">";
         return m.heap().make<string>(text.data(), text.size());
     }
-    object* function::call(vm&, object**, size_t argc) {
-        if (argc != body_code->parameter_count()) {
-            tools::fail("%s() takes %zu argument(s) but %zu were given",
-                body_code->name(), body_code->parameter_count(), argc);
-        }
-        // TODO: run the body. This needs the interpreter, which does not exist
-        // yet; it will push a frame for body_code with the arguments and the
-        // cells, and run it. Until then there is nothing to call.
-        tools::fail("cannot call '%s': the interpreter is not written yet", body_code->name());
+    object* function::call(vm& m, object** args, size_t argc) {
+        // The vm checks the number of arguments, and runs the body.
+        return m.call_function(this, args, argc);
     }
     void function::trace(gc& g) {
         g.mark(body_code);

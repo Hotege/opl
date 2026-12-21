@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <opl/gc.h>
+#include <opl/opcode.h>
 #include <opl/vm.h>
 #include <opl/object/boolean.h>
 #include <opl/object/cell.h>
@@ -858,15 +859,23 @@ TEST_F(oplObjectTest, function_keeps_a_copy_of_its_cells) {
 }
 
 TEST_F(oplObjectTest, function_call_checks_the_arguments) {
+    // function f(x, y) return x end, as the compiler would write it.
     opl::code* body = vm.heap().make<opl::code>("f");
     body->add_parameter("x");
     body->add_parameter("y");
+    body->set_local_count(2);
+    body->set_stack_size(1);
+    body->emit(static_cast<uint8_t>(opl::opcode::_load_local));
+    body->emit(0);
+    body->emit(0);
+    body->emit(static_cast<uint8_t>(opl::opcode::_return));
     opl::function* f = vm.heap().make<opl::function>(body, nullptr, 0);
     opl::object* args[] = { I(1), I(2), I(3) };
     EXPECT_EQ(fails([&] { f->call(vm, args, 1); }), "f() takes 2 argument(s) but 1 were given");
     EXPECT_EQ(fails([&] { f->call(vm, args, 3); }), "f() takes 2 argument(s) but 3 were given");
-    // Running the body needs the interpreter, which does not exist yet.
-    EXPECT_EQ(fails([&] { f->call(vm, args, 2); }), "cannot call 'f': the interpreter is not written yet");
+    EXPECT_EQ(show(f->call(vm, args, 2)), "integer 1");
+    // A failed call leaves nothing behind: the next one works.
+    EXPECT_EQ(show(f->call(vm, args + 1, 2)), "integer 2");
 }
 
 namespace {

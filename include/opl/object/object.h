@@ -161,6 +161,17 @@ namespace opl {
         virtual object* call_method(vm& m, const char* name, object** args, size_t argc);
 
         /**
+         * @brief x.name without parentheses. Default: a runtime error, which
+         *        is what every type does today: a name after a dot is only a
+         *        method when it is called, and is never a dict key.
+         *
+         * It is here for the types that will have fields (instances).
+         */
+        virtual object* get_attr(vm& m, const char* name);
+        /** @brief x.name = value. Default: a runtime error, like get_attr(). */
+        virtual void set_attr(vm& m, const char* name, object* value);
+
+        /**
          * @brief Tells the collector about every object this one refers to,
          *        by calling g.mark() on each. Default: refers to nothing.
          */
