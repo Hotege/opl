@@ -51,6 +51,7 @@ namespace opl {
             _string,        // "..."  double or single quoted; the token includes the quotes
             _t_flag,        // true   boolean true
             _f_flag,        // false  boolean false
+            _null,          // null   the null value
             _identifier,    // starts with a letter or underscore and is not a keyword
 
             // ---- Keywords ----
@@ -62,6 +63,15 @@ namespace opl {
             _function,      // function  function definition
             _return,        // return    return from a function
             _end,           // end       end of a block
+            _class,         // class     class definition
+            _extends,       // extends   names the base class in a class header
+            _new,           // new       creates an instance of a class
+            _this,          // this      the instance a method was called on
+            _super,         // super     calls a method of the base class, inside a method
+            _static,        // static    a method or field that belongs to the class itself
+            _public,        // public    access specifier in a class body
+            _protected,     // protected access specifier in a class body
+            _private,       // private   access specifier in a class body
 
             // ---- Arithmetic, comparison and assignment operators ----
             _add,           // +    addition

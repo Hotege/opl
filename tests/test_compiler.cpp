@@ -119,10 +119,28 @@ namespace {
             case opcode::_get_attr:
             case opcode::_set_attr:
             case opcode::_call_method:
+            case opcode::_call_super:
                 if (opl::read_u16(p + 1) >= c->name_count()) {
                     return who + "a name is out of range at instruction " + std::to_string(i);
                 }
                 break;
+            case opcode::_build_class: {
+                // u16 name, u8 has_base, u16 n, then n times { u8 flags, u16 name }
+                if (opl::read_u16(p + 1) >= c->name_count() || p[3] > 1) {
+                    return who + "BUILD_CLASS has a bad name or base at instruction " + std::to_string(i);
+                }
+                const size_t n = opl::read_u16(p + 4);
+                if (opl::instruction_size(p) != 6 + 3 * n) {
+                    return who + "BUILD_CLASS has the wrong size at instruction " + std::to_string(i);
+                }
+                for (size_t k = 0; k < n; ++k) {
+                    const uint8_t* member = p + 6 + 3 * k;
+                    if (opl::read_u16(member + 1) >= c->name_count() || (member[0] & 3) > 3 || (member[0] >> 2) > 2) {
+                        return who + "BUILD_CLASS has a bad member at instruction " + std::to_string(i);
+                    }
+                }
+                break;
+            }
             case opcode::_make_function: {
                 opl::object* k = nullptr;
                 if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::code*>(k)) {
@@ -308,6 +326,51 @@ TEST(oplOpcodeTest, instructions_with_operands_that_change_the_size_or_the_effec
     const uint8_t two_captures[] = { static_cast<uint8_t>(opcode::_make_function), 0, 0, 2, 0, 1, 0, 1, 0, 0 };
     EXPECT_EQ(opl::instruction_size(two_captures), 10u);
     EXPECT_EQ(opl::stack_effect(two_captures), 1);
+    // LOAD_THIS pushes the object. NEW u8 argc: class and arguments become the object.
+    const uint8_t load_this[] = { static_cast<uint8_t>(opcode::_load_this) };
+    EXPECT_EQ(opl::instruction_size(load_this), 1u);
+    EXPECT_EQ(opl::stack_effect(load_this), 1);
+    const uint8_t new_object[] = { static_cast<uint8_t>(opcode::_new), 3 };
+    EXPECT_EQ(opl::instruction_size(new_object), 2u);
+    EXPECT_EQ(opl::stack_effect(new_object), -3);
+    // CALL_SUPER u16 name, u8 argc: this and the arguments become the result.
+    const uint8_t call_super[] = { static_cast<uint8_t>(opcode::_call_super), 7, 0, 2 };
+    EXPECT_EQ(opl::instruction_size(call_super), 4u);
+    EXPECT_EQ(opl::stack_effect(call_super), -2);
+}
+
+TEST(oplOpcodeTest, build_class_has_a_size_and_an_effect_that_depend_on_its_members) {
+    const uint8_t op = static_cast<uint8_t>(opcode::_build_class);
+    // No base and no members: gives the class.
+    const uint8_t empty[] = { op, 0, 0, 0, 0, 0 };
+    EXPECT_EQ(opl::instruction_size(empty), 6u);
+    EXPECT_EQ(opl::stack_effect(empty), 1);
+    // A base takes one value from the stack.
+    const uint8_t with_base[] = { op, 0, 0, 1, 0, 0 };
+    EXPECT_EQ(opl::instruction_size(with_base), 6u);
+    EXPECT_EQ(opl::stack_effect(with_base), 0);
+    // Members of 3 bytes. A field (kind 0) has no value, the other kinds have one each:
+    // a field, a method, a static method and a static field, with a base.
+    const uint8_t members[] = { op, 0, 0, 1, 4, 0, 0, 1, 0, 1, 2, 0, 2, 3, 0, 3, 4, 0 };
+    EXPECT_EQ(opl::instruction_size(members), 6u + 3 * 4);
+    EXPECT_EQ(opl::stack_effect(members), 1 - (1 + 3));
+    // The access is in the bits above the kind and does not change a thing.
+    const uint8_t private_field[] = { op, 0, 0, 0, 1, 0, static_cast<uint8_t>(0 | (2 << 2)), 1, 0 };
+    EXPECT_EQ(opl::instruction_size(private_field), 9u);
+    EXPECT_EQ(opl::stack_effect(private_field), 1);
+    const uint8_t private_method[] = { op, 0, 0, 0, 1, 0, static_cast<uint8_t>(1 | (2 << 2)), 1, 0 };
+    EXPECT_EQ(opl::stack_effect(private_method), 0);
+    // The member count is a u16, so more than 255 members still count.
+    std::vector<uint8_t> many = { op, 0, 0, 0, 0x2c, 0x01 };        // 300 members
+    for (int i = 0; i < 300; ++i) {
+        many.insert(many.end(), { 1, 0, 0 });
+    }
+    EXPECT_EQ(opl::instruction_size(many.data()), 6u + 3 * 300);
+    EXPECT_EQ(opl::stack_effect(many.data()), 1 - 300);
+    EXPECT_STREQ(opl::opcode_name(opcode::_build_class), "BUILD_CLASS");
+    EXPECT_STREQ(opl::opcode_name(opcode::_new), "NEW");
+    EXPECT_STREQ(opl::opcode_name(opcode::_call_super), "CALL_SUPER");
+    EXPECT_STREQ(opl::opcode_name(opcode::_load_this), "LOAD_THIS");
 }
 
 TEST(oplOpcodeTest, operands_are_little_endian) {
@@ -698,6 +761,127 @@ TEST_F(oplCompilerTest, a_compound_assignment_needs_an_existing_variable) {
     EXPECT_NE(dis("x = 1\nx += 1\n").substr(0, 5), "error");
     EXPECT_NE(dis("function f(a)\n    a += 1\n    b = a\n    b *= 2\nend\n").substr(0, 5), "error");
     EXPECT_NE(dis("x = 1\nif x\n    x += 1\nend\n").substr(0, 5), "error");
+}
+
+// ---- Classes ----
+
+TEST_F(oplCompilerTest, null_is_loaded_with_its_own_instruction) {
+    EXPECT_EQ(main_of("x = null\nif x == null\n    x = 1\nend\n"),
+        "LOAD_NULL; STORE_GLOBAL x; LOAD_GLOBAL x; LOAD_NULL; EQ; JUMP_IF_FALSE ->8; "
+        "LOAD_CONST 1; STORE_GLOBAL x; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, a_class_statement_pushes_the_values_of_its_members_and_builds_the_class) {
+    const std::string source =
+        "class Base\n"
+        "public:\n"
+        "    x\n"
+        "    static count = 1\n"
+        "    static n\n"
+        "    function init(v)\n"
+        "        this.x = v\n"
+        "    end\n"
+        "    static function make()\n"
+        "        return new Base(1)\n"
+        "    end\n"
+        "end\n"
+        "class Derived extends Base\n"
+        "protected:\n"
+        "    function hi()\n"
+        "        return super.init(2)\n"
+        "    end\n"
+        "private:\n"
+        "    y\n"
+        "end\n";
+    // A field has no value. The first value of a static field is worked out in the code that makes the class.
+    EXPECT_EQ(main_of(source),
+        "LOAD_CONST 1; LOAD_NULL; MAKE_FUNCTION Base.init []; MAKE_FUNCTION Base.make []; "
+        "BUILD_CLASS Base [public field x, public static_field count, public static_field n, "
+        "public method init, public static_method make]; STORE_GLOBAL Base; "
+        "LOAD_GLOBAL Base; MAKE_FUNCTION Derived.hi []; "
+        "BUILD_CLASS Derived extends [protected method hi, private field y]; STORE_GLOBAL Derived; LOAD_NULL; RETURN");
+    // A class without members, in a function, is a local variable: the class is its own variable.
+    EXPECT_EQ(main_of("class A\nend\n"), "BUILD_CLASS A []; STORE_GLOBAL A; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of("function f()\n    class K\n    end\n    return K\nend\n", "f"),
+        "BUILD_CLASS K []; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, the_default_access_of_a_member_is_private_and_a_specifier_holds_until_the_next) {
+    EXPECT_EQ(main_of("class A\nx\nfunction f()\nend\npublic:\ny\nprotected:\nz\nprivate:\nw\nend\n"),
+        "MAKE_FUNCTION A.f []; "
+        "BUILD_CLASS A [private field x, private method f, public field y, protected field z, private field w]; "
+        "STORE_GLOBAL A; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, a_method_keeps_this_in_a_local_variable_after_its_parameters) {
+    const std::string source = "class A\npublic:\nfunction add(a, b)\nreturn this.n + a + b\nend\nstatic function s(a)\nreturn a\nend\nend\n";
+    // this is local 2 here: params 0 and 1 come first.
+    EXPECT_EQ(func_of(source, "A.add"),
+        "LOAD_THIS; STORE_LOCAL 2; LOAD_LOCAL 2; GET_ATTR n; LOAD_LOCAL 0; BINARY +; LOAD_LOCAL 1; BINARY +; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(header_of(dis(source), "A.add"), "params 2, locals 3, stack 2");
+    // A static method has no this.
+    EXPECT_EQ(func_of(source, "A.s"), "LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(header_of(dis(source), "A.s"), "params 1, locals 1, stack 1");
+}
+
+TEST_F(oplCompilerTest, a_function_in_a_method_captures_this_like_any_other_variable) {
+    const std::string source = "class C\npublic:\nfunction f()\nfunction inner()\nreturn this.x\nend\nreturn inner\nend\nend\n";
+    EXPECT_EQ(func_of(source, "C.f"),
+        "LOAD_THIS; STORE_LOCAL 0; BOX_LOCAL 0; MAKE_FUNCTION inner [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "inner"), "LOAD_FREE 0; GET_ATTR x; RETURN; LOAD_NULL; RETURN");
+    // A method that does not use this in a function in it has it in a plain slot.
+    EXPECT_EQ(func_of("class C\npublic:\nfunction f()\nreturn this\nend\nend\n", "C.f"),
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, new_and_super_calls_have_their_own_instructions) {
+    EXPECT_EQ(main_of("class A\nend\nx = new A()\nnew A()\ny = new A().a\nz = new A().f(1)\n"),
+        "BUILD_CLASS A []; STORE_GLOBAL A; "
+        "LOAD_GLOBAL A; NEW 0; STORE_GLOBAL x; "
+        "LOAD_GLOBAL A; NEW 0; POP; "                        // a new as a statement: the object is dropped
+        "LOAD_GLOBAL A; NEW 0; GET_ATTR a; STORE_GLOBAL y; "
+        "LOAD_GLOBAL A; NEW 0; LOAD_CONST 1; CALL_METHOD f 1; STORE_GLOBAL z; LOAD_NULL; RETURN");
+    // The class is any expression that is a name, an attribute or a subscript, as in new m.Shape(1, 2) .
+    EXPECT_EQ(main_of("d = {}\nx = new d.K(1, 2)\ny = new d[\"K\"]()\n"),
+        "BUILD_DICT 0; STORE_GLOBAL d; "
+        "LOAD_GLOBAL d; GET_ATTR K; LOAD_CONST 1; LOAD_CONST 2; NEW 2; STORE_GLOBAL x; "
+        "LOAD_GLOBAL d; LOAD_STRING \"K\"; GET_INDEX; NEW 0; STORE_GLOBAL y; LOAD_NULL; RETURN");
+    const std::string source = "class A\npublic:\nfunction f()\nend\nend\nclass B extends A\npublic:\nfunction f()\nsuper.f()\nreturn super.f()\nend\nend\n";
+    EXPECT_EQ(func_of(source, "B.f"),
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; CALL_SUPER f 0; POP; LOAD_LOCAL 0; CALL_SUPER f 0; RETURN; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, scope_errors_in_classes) {
+    EXPECT_EQ(dis("class A\npublic:\nx\nx\nend\n"), "error: Duplicate member 'x' in class 'A' @18");
+    EXPECT_EQ(dis("class A\npublic:\nx\nfunction x()\nend\nend\n"), "error: Duplicate member 'x' in class 'A' @27");
+    EXPECT_EQ(dis("class A\npublic:\ninit\nend\n"),
+        "error: 'init' is the constructor: it must be a method that is not static @16");
+    EXPECT_EQ(dis("class A\npublic:\nstatic function init()\nend\nend\n"),
+        "error: 'init' is the constructor: it must be a method that is not static @32");
+    EXPECT_EQ(dis("class A\nfunction f(a, a)\nend\nend\n"), "error: Duplicate parameter 'a' @22");
+    // The name of the class is not yet there in its base and in the first value of a static field, but a method sees it.
+    EXPECT_EQ(main_of("class A extends A\nend\n"), "LOAD_GLOBAL A; BUILD_CLASS A extends []; STORE_GLOBAL A; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("class A\npublic:\nstatic me = A\nend\n"),
+        "LOAD_GLOBAL A; BUILD_CLASS A [public static_field me]; STORE_GLOBAL A; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of("class A\npublic:\nfunction f()\nreturn A\nend\nend\n", "A.f"),
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_GLOBAL A; RETURN; LOAD_NULL; RETURN");
+    // A compound assignment to a class name is an assignment to a variable like any other.
+    EXPECT_EQ(dis("class A\nend\nA += 1\n").substr(0, 8), "== <main");
+}
+
+TEST_F(oplCompilerTest, a_class_with_too_many_members_is_an_error) {
+    std::string source = "class A\npublic:\n";
+    for (int i = 0; i < 70000; ++i) {
+        source += "f" + std::to_string(i) + "\n";
+    }
+    EXPECT_EQ(dis(source + "end\n").substr(0, 11), "error: Too ");
+    // The same for the line count of the methods: the verifier is happy with 300 members.
+    std::string some = "class A\npublic:\n";
+    for (int i = 0; i < 300; ++i) {
+        some += (i % 2 ? "f" : "static g") + std::to_string(i) + "\n";
+    }
+    opl::code* c = compile(some + "end\n");
+    ASSERT_NE(c, nullptr);
 }
 
 // ---- Errors and limits ----

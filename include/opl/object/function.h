@@ -25,6 +25,11 @@ namespace opl {
      * A function refers to its code and its cells, and a cell can refer back to
      * the function (a nested function that calls itself), so reference counting
      * would leak here. The collector must handle such cycles.
+     *
+     * A method, and a function defined inside a method, also knows the class
+     * in which it was written (owner()). The vm uses it to decide who may use
+     * a private or protected member, and to find the base class for super.
+     * A function that was not written in a class has no owner.
      */
     class OPL_EXPORT function final : public object {
     public:
@@ -40,15 +45,19 @@ namespace opl {
         size_t cell_count() const;
         /** @brief Reads a captured cell, or returns nullptr if the index is invalid. */
         cell* get_cell(size_t index) const;
+        /** @brief The class in which the function was written, or nullptr. */
+        class_object* owner() const;
+        void set_owner(class_object* _owner);
 
         const char* type_name() const override;
         string* to_string(vm& m) const override;    // e.g. <function name>
         object* call(vm& m, object** args, size_t argc) override;
-        void trace(gc& g) override;                 // the code and every cell
+        void trace(gc& g) override;                 // the code, every cell and the owner
     private:
         code* body_code;
         cell** cells;           // owned array of cell_total pointers
         size_t cell_total;
+        class_object* owner_class;
     };
 }
 

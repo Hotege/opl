@@ -24,6 +24,7 @@
 #include <opl/compiler.h>
 #include <opl/opcode.h>
 #include <opl/vm.h>
+#include <opl/object/class_object.h>
 #include <opl/object/code.h>
 #include <opl/object/fixed.h>
 #include <opl/object/integer.h>
@@ -45,6 +46,9 @@ namespace opl {
         constexpr size_t NONE = static_cast<size_t>(-1);
         constexpr size_t MAX_ENTRIES = 65536;   // what a u16 operand can number: slots, constants, names
         constexpr size_t MAX_BYTE = 255;        // what a u8 operand can count: arguments, captures
+        // The access of the members that come before the first access specifier of a
+        // class body. It is C++'s: what a class does not say is private.
+        constexpr member_access DEFAULT_ACCESS = member_access::_private;
 
         struct compile_error {
             std::string message;
@@ -120,6 +124,7 @@ namespace opl {
         };
         struct function_info {
             size_t parent = NONE;                                   // the function it is defined in
+            size_t this_var = NONE;                                 // the variable this, in a method that is not static
             std::vector<std::map<std::string, size_t>> scopes;      // visible names -> variable ids, innermost last
             size_t slot_count = 0;
             std::vector<size_t> params;                             // variable ids, in order
@@ -287,6 +292,9 @@ namespace opl {
                 case nt::_function:
                     analyze_function(id);
                     break;
+                case nt::_class:
+                    analyze_class(id);
+                    break;
                 case nt::_return:
                     if (n.child_count > 0) {
                         analyze_expr(s.child_of(id, 0));
@@ -306,7 +314,61 @@ namespace opl {
                 const parser::node n = s.node_of(id);
                 // The name is made before the body is looked at, so that the body can see it.
                 bindings[id] = resolve_store(s.text_of(n.token), s.pos_of(id));
-
+                analyze_body(id, false);
+            }
+            // A class statement. The members are looked at in two rounds: the base
+            // class and the first values of the static fields are worked out before
+            // the class exists, so they cannot see its name. Then the name is made,
+            // like the name of a function, and the methods are looked at: they can
+            // see it.
+            void analyze_class(size_t id) {
+                const parser::node n = s.node_of(id);
+                const std::string class_name = s.text_of(n.token);
+                size_t first = 0;
+                if (n.child_count > 0 && s.node_of(s.child_of(id, 0)).type == nt::_extends) {
+                    analyze_expr(s.child_of(s.child_of(id, 0), 0));
+                    first = 1;
+                }
+                struct method_ref {
+                    size_t node;
+                    bool is_static;
+                };
+                std::vector<method_ref> methods;
+                std::map<std::string, bool> names;
+                for (size_t i = first; i < n.child_count; ++i) {
+                    size_t member = s.child_of(id, i);
+                    bool is_static = false;
+                    if (s.node_of(member).type == nt::_access) {
+                        continue;
+                    }
+                    if (s.node_of(member).type == nt::_static) {
+                        is_static = true;
+                        member = s.child_of(member, 0);
+                    }
+                    const parser::node mn = s.node_of(member);
+                    const std::string name = s.text_of(mn.token);
+                    const size_t pos = s.pos_of(member);
+                    if (!names.emplace(name, true).second) {
+                        fail("Duplicate member '" + name + "' in class '" + class_name + "'", pos);
+                    }
+                    if (name == "init" && (mn.type != nt::_function || is_static)) {
+                        fail("'init' is the constructor: it must be a method that is not static", pos);
+                    }
+                    if (mn.type == nt::_function) {
+                        methods.push_back({ member, is_static });
+                    } else if (mn.child_count > 0) {
+                        analyze_expr(s.child_of(member, 0));    // the first value of a static field
+                    }
+                }
+                bindings[id] = resolve_store(class_name, s.pos_of(id));
+                for (const method_ref& m : methods) {
+                    analyze_body(m.node, !m.is_static);
+                }
+            }
+            // The parameters and the body of a function node. A method that is not
+            // static also has the variable this, which is made after the
+            // parameters because they are the first slots.
+            void analyze_body(size_t id, bool has_this) {
                 function_info info;
                 info.parent = cur;
                 info.scopes.emplace_back();
@@ -334,6 +396,18 @@ namespace opl {
                     vars.push_back(var);
                     funcs[f].scopes[0][name] = vars.size() - 1;
                     funcs[f].params.push_back(vars.size() - 1);
+                }
+                if (has_this) {
+                    if (funcs[f].slot_count >= MAX_ENTRIES) {
+                        fail("Too many variables in one function", s.pos_of(id));
+                    }
+                    variable var;
+                    var.name = "this";
+                    var.function = f;
+                    var.slot = funcs[f].slot_count++;
+                    vars.push_back(var);
+                    funcs[f].scopes[0]["this"] = vars.size() - 1;
+                    funcs[f].this_var = vars.size() - 1;
                 }
                 // The body shares the scope of the parameters.
                 analyze_block(s.child_of(id, 1), false);
@@ -374,8 +448,18 @@ namespace opl {
                     break;
                 case nt::_literal:
                     break;
+                case nt::_this:
+                    bindings[id] = resolve_read("this", s.pos_of(id));
+                    break;
+                case nt::_super_call:
+                    // super.name(args) calls the method on this: this is read like a variable.
+                    bindings[id] = resolve_read("this", s.pos_of(id));
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        analyze_expr(s.child_of(id, i));
+                    }
+                    break;
                 default:
-                    // _unary, _binary, _call, _index, _member and _dict: every child is an
+                    // _unary, _binary, _call, _new, _index, _member and _dict: every child is an
                     // expression. For a _member the child is the object, the name is not one.
                     for (size_t i = 0; i < n.child_count; ++i) {
                         analyze_expr(s.child_of(id, i));
@@ -663,6 +747,16 @@ namespace opl {
                         emit_u16(opcode::_box_local, sc.vars[v].slot, pos);
                     }
                 }
+                // this is in the callee slot. Copying it into a variable of its own
+                // lets an inner function capture it like any other variable.
+                const size_t this_var = sc.funcs[func].this_var;
+                if (this_var != NONE) {
+                    emit(opcode::_load_this, pos);
+                    emit_u16(opcode::_store_local, sc.vars[this_var].slot, pos);
+                    if (sc.vars[this_var].captured) {
+                        emit_u16(opcode::_box_local, sc.vars[this_var].slot, pos);
+                    }
+                }
                 gen_block(body);
                 emit(opcode::_load_null, pos);
                 emit(opcode::_return, pos);
@@ -672,21 +766,16 @@ namespace opl {
                 fr = saved;
                 return c;
             }
-            void gen_function(size_t id) {
-                const parser::node n = s.node_of(id);
-                const std::string name = s.text_of(n.token);
+            // Compiles a function node under the name code_name, and adds its code as
+            // a constant of the current code. Returns the index of the constant.
+            size_t function_constant(size_t id, const std::string& code_name) {
+                code* body = generate(code_name, sc.func_of_node[id], s.child_of(id, 0), s.child_of(id, 1));
+                return add_constant(body, s.pos_of(id));
+            }
+            // Pushes a new function made of the code constant index, with the cells that it captures.
+            void emit_make_function(size_t id, size_t index) {
                 const size_t pos = s.pos_of(id);
-                const size_t f = sc.func_of_node[id];
-                const binding& b = sc.bindings[id];
-
-                code* body = generate(name, f, s.child_of(id, 0), s.child_of(id, 1));
-                const size_t index = add_constant(body, pos);
-
-                mark(id);
-                // The cell must be there before the function captures it, which is
-                // how a function that calls itself finds itself.
-                begin_declaration(b, pos);
-                const std::vector<free_ref>& frees = sc.funcs[f].frees;
+                const std::vector<free_ref>& frees = sc.funcs[sc.func_of_node[id]].frees;
                 std::vector<uint8_t> ins = { static_cast<uint8_t>(opcode::_make_function),
                     static_cast<uint8_t>(index & 0xff), static_cast<uint8_t>(index >> 8),
                     static_cast<uint8_t>(frees.size()) };
@@ -696,7 +785,96 @@ namespace opl {
                     ins.push_back(static_cast<uint8_t>(ref.index >> 8));
                 }
                 emit_bytes(ins, pos);
+            }
+            void gen_function(size_t id) {
+                const parser::node n = s.node_of(id);
+                const std::string name = s.text_of(n.token);
+                const size_t pos = s.pos_of(id);
+                const binding& b = sc.bindings[id];
+
+                const size_t index = function_constant(id, name);
+
+                mark(id);
+                // The cell must be there before the function captures it, which is
+                // how a function that calls itself finds itself.
+                begin_declaration(b, pos);
+                emit_make_function(id, index);
                 store_var(b, name, pos);
+            }
+            // A class statement:
+            //   [new cell for the name]; [base class]; the value of each member that has one;
+            //   BUILD_CLASS; store into the name
+            // The values are the function of a method, and the first value of a static
+            // field (null if it has none). A field has no value.
+            void gen_class(size_t id) {
+                const parser::node n = s.node_of(id);
+                const std::string class_name = s.text_of(n.token);
+                const size_t pos = s.pos_of(id);
+                const binding& b = sc.bindings[id];
+
+                begin_declaration(b, pos);      // before the methods capture the name
+                size_t first = 0;
+                bool has_base = false;
+                if (n.child_count > 0 && s.node_of(s.child_of(id, 0)).type == nt::_extends) {
+                    gen_expr(s.child_of(s.child_of(id, 0), 0));
+                    has_base = true;
+                    first = 1;
+                }
+                const size_t class_index = name_index(class_name, pos);
+                std::vector<uint8_t> ins = { static_cast<uint8_t>(opcode::_build_class),
+                    static_cast<uint8_t>(class_index & 0xff), static_cast<uint8_t>(class_index >> 8),
+                    static_cast<uint8_t>(has_base ? 1 : 0), 0, 0 };     // the count is filled in below
+                size_t count = 0;
+                member_access access = DEFAULT_ACCESS;
+                for (size_t i = first; i < n.child_count; ++i) {
+                    size_t member = s.child_of(id, i);
+                    parser::node mn = s.node_of(member);
+                    if (mn.type == nt::_access) {
+                        switch (s.token_at(mn.token).type) {
+                        case tt::_public:       access = member_access::_public; break;
+                        case tt::_protected:    access = member_access::_protected; break;
+                        default:                access = member_access::_private; break;
+                        }
+                        continue;
+                    }
+                    bool is_static = false;
+                    if (mn.type == nt::_static) {
+                        is_static = true;
+                        member = s.child_of(member, 0);
+                        mn = s.node_of(member);
+                    }
+                    const std::string name = s.text_of(mn.token);
+                    const size_t member_pos = s.pos_of(member);
+                    member_kind kind = member_kind::_field;
+                    if (mn.type == nt::_function) {
+                        const size_t index = function_constant(member, class_name + "." + name);
+                        mark(member);
+                        emit_make_function(member, index);
+                        kind = is_static ? member_kind::_static_method : member_kind::_method;
+                    } else if (is_static) {
+                        if (mn.child_count > 0) {
+                            gen_expr(s.child_of(member, 0));
+                        } else {
+                            mark(member);
+                            emit(opcode::_load_null, member_pos);
+                        }
+                        kind = member_kind::_static_field;
+                    }
+                    const size_t name_at = name_index(name, member_pos);
+                    ins.push_back(static_cast<uint8_t>(static_cast<unsigned>(kind) |
+                        (static_cast<unsigned>(access) << 2)));
+                    ins.push_back(static_cast<uint8_t>(name_at & 0xff));
+                    ins.push_back(static_cast<uint8_t>(name_at >> 8));
+                    ++count;
+                }
+                if (count >= MAX_ENTRIES) {
+                    fail("Too many members in a class", pos);
+                }
+                ins[4] = static_cast<uint8_t>(count & 0xff);
+                ins[5] = static_cast<uint8_t>(count >> 8);
+                mark(id);
+                emit_bytes(ins, pos);
+                store_var(b, class_name, pos);
             }
 
             // ---- Statements ----
@@ -722,6 +900,9 @@ namespace opl {
                     break;
                 case nt::_function:
                     gen_function(id);
+                    break;
+                case nt::_class:
+                    gen_class(id);
                     break;
                 case nt::_break:
                     fr->loops.back().breaks.push_back(emit_jump(opcode::_jump, pos));
@@ -899,6 +1080,9 @@ namespace opl {
                     case tt::_t_flag:
                         emit(opcode::_load_true, pos);
                         break;
+                    case tt::_null:
+                        emit(opcode::_load_null, pos);
+                        break;
                     default:    // _f_flag
                         emit(opcode::_load_false, pos);
                         break;
@@ -916,6 +1100,15 @@ namespace opl {
                     break;
                 case nt::_call:
                     gen_call(id);
+                    break;
+                case nt::_this:
+                    load_var(sc.bindings[id], "this", pos);
+                    break;
+                case nt::_new:
+                    gen_new(id);
+                    break;
+                case nt::_super_call:
+                    gen_super_call(id);
                     break;
                 case nt::_index:
                     gen_expr(s.child_of(id, 0));
@@ -1002,6 +1195,37 @@ namespace opl {
                 } else {
                     fail("Internal error: unexpected binary operator", pos);
                 }
+            }
+            // new X(args): the class and the arguments, then NEW.
+            void gen_new(size_t id) {
+                const size_t pos = s.pos_of(id);
+                const size_t argc = s.node_of(id).child_count - 1;
+                if (argc > MAX_BYTE) {
+                    fail("Too many arguments in a call", pos);
+                }
+                for (size_t i = 0; i <= argc; ++i) {
+                    gen_expr(s.child_of(id, i));
+                }
+                mark(id);
+                emit_u8(opcode::_new, argc, pos);
+            }
+            // super.name(args): this and the arguments, then CALL_SUPER.
+            void gen_super_call(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                const size_t argc = n.child_count;
+                if (argc > MAX_BYTE) {
+                    fail("Too many arguments in a call", pos);
+                }
+                load_var(sc.bindings[id], "this", pos);
+                for (size_t i = 0; i < argc; ++i) {
+                    gen_expr(s.child_of(id, i));
+                }
+                mark(id);
+                const size_t name = name_index(s.text_of(n.token), pos);
+                emit_bytes({ static_cast<uint8_t>(opcode::_call_super),
+                    static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
+                    static_cast<uint8_t>(argc) }, pos);
             }
             void gen_call(size_t id) {
                 const parser::node n = s.node_of(id);

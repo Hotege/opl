@@ -59,6 +59,14 @@ namespace {
         case nt::_call:         return "(call" + kids + ")";
         case nt::_index:        return "(index" + kids + ")";
         case nt::_dict:         return "(dict" + kids + ")";
+        case nt::_class:        return "(class " + text + kids + ")";
+        case nt::_extends:      return "(extends" + kids + ")";
+        case nt::_access:       return "(" + text + ")";
+        case nt::_static:       return "(static" + kids + ")";
+        case nt::_field:        return "(field " + text + kids + ")";
+        case nt::_this:         return "this";
+        case nt::_new:          return "(new" + kids + ")";
+        case nt::_super_call:   return "(super " + text + kids + ")";
         }
         return "?";
     }
@@ -462,7 +470,7 @@ TEST(oplParserTest, unclosed_blocks_point_at_the_keyword) {
 }
 
 TEST(oplParserTest, stray_end_and_else) {
-    EXPECT_EQ(parse("end"), "error: 'end' without a matching 'if', 'while' or 'function' @0");
+    EXPECT_EQ(parse("end"), "error: 'end' without a matching 'if', 'while', 'function' or 'class' @0");
     EXPECT_EQ(parse("else"), "error: 'else' without a matching 'if' @0");
     EXPECT_EQ(parse("while a\nelse\nend"), "error: 'else' without a matching 'if' @8");
     EXPECT_EQ(parse("function f()\nelse\nend"), "error: 'else' without a matching 'if' @13");
@@ -512,6 +520,7 @@ TEST(oplParserTest, deep_nesting_is_rejected) {
     EXPECT_TRUE(too_deep(repeat("if a\n", 100000) + repeat("end\n", 100000)));
     EXPECT_TRUE(too_deep("a = " + repeat("{1: ", 100000) + "1" + repeat("}", 100000)));
     EXPECT_TRUE(too_deep("a = " + repeat("{", 100000)));
+    EXPECT_TRUE(too_deep("a = " + repeat("new ", 100000) + "A()"));
     // Reasonable nesting is fine, and so are long flat expressions.
     EXPECT_EQ(expr(repeat("(", 100) + "1" + repeat(")", 100)), "1");
     opl::lexer lex(("a = 1" + repeat(" + 1", 10000)).c_str());
@@ -627,4 +636,157 @@ TEST(oplParserTest, sample_assign_full) {
         " (= u (. (call wrap (dict \"ok\" (! false))) value))"
         " (= n (call (. s size)))"
         " (= ch (index s 0))");
+}
+
+// ---- null, classes, new, this and super ----
+
+TEST(oplParserTest, null_is_a_literal) {
+    EXPECT_EQ(expr("null"), "null");
+    EXPECT_EQ(parse("x = null\nx = x == null"), "(= x null) (= x (== x null))");
+    // A word that only starts with a keyword is a name.
+    EXPECT_EQ(expr("nullable + classy + newer + this_one + superb + statics"),
+        "(+ (+ (+ (+ (+ nullable classy) newer) this_one) superb) statics)");
+}
+
+TEST(oplParserTest, a_class_and_its_base) {
+    EXPECT_EQ(parse("class A\nend"), "(class A)");
+    EXPECT_EQ(parse("class B extends A\nend"), "(class B (extends A))");
+    EXPECT_EQ(parse("class B extends mod.A\nend"), "(class B (extends (. mod A)))");
+    EXPECT_EQ(parse("class B extends make(1)\nend"), "(class B (extends (call make 1)))");
+    // A class is a statement like a function: it can be in a block or in a function.
+    EXPECT_EQ(parse("if a\nclass A\nend\nend"), "(if a (block (class A)))");
+    EXPECT_EQ(parse("function f()\nclass A\nend\nend"), "(function f (params) (block (class A)))");
+}
+
+TEST(oplParserTest, the_members_of_a_class) {
+    EXPECT_EQ(parse(
+        "class A\n"
+        "public:\n"
+        "    x\n"
+        "    static count = 0\n"
+        "    static y\n"
+        "private:\n"
+        "    function f(a)\n"
+        "        return this.x\n"
+        "    end\n"
+        "protected:\n"
+        "    static function make()\n"
+        "        return new A()\n"
+        "    end\n"
+        "end"),
+        "(class A (public) (field x) (static (field count 0)) (static (field y)) (private)"
+        " (function f (params a) (block (return (. this x))))"
+        " (protected)"
+        " (static (function make (params) (block (return (new A))))))");
+    // The specifiers are members of the list, in source order, with nothing in between.
+    EXPECT_EQ(parse("class A\nprivate:\nprotected:\npublic:\nend"), "(class A (private) (protected) (public))");
+    // A static field can have any expression for its first value.
+    EXPECT_EQ(parse("class A\nstatic k = 1 + 2 * f(3)\nend"), "(class A (static (field k (+ 1 (* 2 (call f 3))))))");
+    // A comment and blank lines can be anywhere.
+    EXPECT_EQ(parse("class A # the class\n\n  # nothing yet\n  x\n\nend"), "(class A (field x))");
+}
+
+TEST(oplParserTest, new_this_and_super) {
+    EXPECT_EQ(expr("new A()"), "(new A)");
+    EXPECT_EQ(expr("new A(1, 2)"), "(new A 1 2)");
+    EXPECT_EQ(expr("new mod.A(1)"), "(new (. mod A) 1)");
+    EXPECT_EQ(expr("new classes[\"A\"](1)"), "(new (index classes \"A\") 1)");
+    EXPECT_EQ(expr("new (pick())(1)"), "(new (call pick) 1)");
+    // What follows the arguments applies to the new object.
+    EXPECT_EQ(expr("new A(1).f(2)"), "(call (. (new A 1) f) 2)");
+    EXPECT_EQ(expr("new A().x"), "(. (new A) x)");
+    EXPECT_EQ(expr("-new A().x"), "(- (. (new A) x))");
+    EXPECT_EQ(expr("new new A()()"), "(new (new A))");
+    // A new can stand alone as a statement, and so can a call of super.
+    EXPECT_EQ(parse("new A()"), "(expr (new A))");
+    EXPECT_EQ(parse(
+        "class B extends A\n"
+        "public:\n"
+        "    function f(x)\n"
+        "        super.f(x)\n"
+        "        return super.g(1) + this.y\n"
+        "    end\n"
+        "end"),
+        "(class B (extends A) (public)"
+        " (function f (params x) (block (expr (super f x)) (return (+ (super g 1) (. this y))))))");
+    // this is the target of an assignment through a member, but is not one itself.
+    EXPECT_EQ(parse("class A\nfunction f()\nthis.x = 1\nthis.x += 2\nend\nend"),
+        "(class A (function f (params) (block (= (. this x) 1) (+= (. this x) 2))))");
+}
+
+TEST(oplParserTest, this_and_super_are_only_valid_where_there_is_an_object) {
+    // Inside a method, and inside a function that is defined in a method, at any depth.
+    EXPECT_EQ(parse("class A\nfunction f()\nfunction g()\nfunction h()\nreturn this\nend\nreturn h\nend\nreturn g\nend\nend"),
+        "(class A (function f (params) (block (function g (params) (block"
+        " (function h (params) (block (return this))) (return h))) (return g))))");
+    const std::string no_this = "error: 'this' can only be used inside a method @";
+    EXPECT_EQ(parse("x = this"), no_this + "4");
+    EXPECT_EQ(parse("function f()\nreturn this\nend"), no_this + "20");
+    EXPECT_EQ(parse("class A\nstatic function f()\nreturn this\nend\nend"), no_this + "35");
+    // A static function does not get one from the method it is inside, or from a class around it.
+    EXPECT_EQ(parse("class A\nfunction f()\nclass B\nstatic function g()\nreturn this\nend\nend\nend\nend"),
+        no_this + "56");
+    // Nor does the first value of a static field: it is worked out when the class is made.
+    EXPECT_EQ(parse("class A\nstatic x = this\nend"), no_this + "19");
+    EXPECT_EQ(parse("class A\nfunction f()\nclass B\nstatic x = this\nend\nend\nend"), no_this + "40");
+
+    const std::string no_super = "error: 'super' can only be used inside a method of a class that has a base class @";
+    EXPECT_EQ(parse("x = super.f()"), no_super + "4");
+    EXPECT_EQ(parse("class A\nfunction f()\nsuper.f()\nend\nend"), no_super + "21");
+    EXPECT_EQ(parse("class B extends A\nstatic function f()\nsuper.f()\nend\nend"), no_super + "38");
+    // The base of the inner class is what counts inside it.
+    EXPECT_EQ(parse("class B extends A\nfunction f()\nclass C\nfunction g()\nsuper.g()\nend\nend\nend\nend"),
+        no_super + "52");
+}
+
+TEST(oplParserTest, errors_in_classes) {
+    EXPECT_EQ(parse("class\nend"), "error: Expected a class name @6");
+    EXPECT_EQ(parse("class A extends\nB\nend"), "error: Expected a base class on the same line as 'extends' @16");
+    EXPECT_EQ(parse("class A\nx = 1\nend"), "error: An instance field cannot have an initial value; assign it in a method @10");
+    EXPECT_EQ(parse("class A\nstatic x =\nend"), "error: Expected a value after '=' @19");
+    EXPECT_EQ(parse("class A\n1\nend"),
+        "error: Expected a member of the class: 'function', a field name or an access specifier @8");
+    EXPECT_EQ(parse("class A\nstatic 1\nend"), "error: Expected 'function' or a field name after 'static' @15");
+    EXPECT_EQ(parse("class A\nstatic\nx\nend"), "error: Expected 'function' or a field name after 'static' @15");
+    EXPECT_EQ(parse("class A\npublic\nend"), "error: Expected ':' after the access specifier @15");
+    EXPECT_EQ(parse("class A\nx y\nend"), "error: Expected a new line before the member @10");
+    EXPECT_EQ(parse("class A function f()\nend\nend"), "error: Expected a new line before the member @8");
+    EXPECT_EQ(parse("class A\nx"), "error: Expected 'end' to close 'class' @0");
+    EXPECT_EQ(parse("class A\nelse\nend"), "error: 'else' without a matching 'if' @8");
+    // A statement is not a member.
+    EXPECT_EQ(parse("class A\nreturn 1\nend"),
+        "error: Expected a member of the class: 'function', a field name or an access specifier @8");
+    // A class body can only be in a statement position, and the words are only for a class.
+    EXPECT_EQ(parse("public:"), "error: Access specifiers and 'static' can only be used in a class body @0");
+    EXPECT_EQ(parse("x = 1\nprivate:"), "error: Access specifiers and 'static' can only be used in a class body @6");
+    EXPECT_EQ(parse("static x"), "error: Access specifiers and 'static' can only be used in a class body @0");
+    EXPECT_EQ(parse("extends A"), "error: 'extends' can only be used in a class header @0");
+    EXPECT_EQ(parse("x = class"), "error: Expected an expression @4");
+}
+
+TEST(oplParserTest, errors_in_new_and_super) {
+    EXPECT_EQ(parse("x = new"), "error: Expected a class after 'new' @7");
+    EXPECT_EQ(parse("x = new\nA()"), "error: Expected a class after 'new' @8");
+    EXPECT_EQ(parse("x = new A"), "error: Expected '(' after the class in 'new' @9");
+    EXPECT_EQ(parse("x = new A\n()"), "error: Expected '(' after the class in 'new' @10");
+    EXPECT_EQ(parse("x = new A(1"), "error: Expected ')' to close the argument list @11");
+    // Whether the class is one is only known when the program runs, as for a call.
+    EXPECT_EQ(parse("x = new 1()"), "(= x (new 1))");
+    EXPECT_EQ(parse("x = new 1"), "error: Expected '(' after the class in 'new' @9");
+    const std::string head = "class B extends A\nfunction f()\n";
+    EXPECT_EQ(parse(head + "super\nend\nend"), "error: Expected '.' after 'super' @" + std::to_string(head.size() + 6));
+    EXPECT_EQ(parse(head + "super.\nend\nend"),
+        "error: Expected a method name after 'super.' @" + std::to_string(head.size() + 7));
+    // Through super only a method can be reached, so it has to be called.
+    EXPECT_EQ(parse(head + "x = super.g\nend\nend"),
+        "error: A method reached through 'super' must be called @" + std::to_string(head.size() + 12));
+    // this is not something that can be assigned.
+    EXPECT_NE(parse("class A\nfunction f()\nthis = 1\nend\nend").find("error: "), std::string::npos);
+}
+
+TEST(oplParserTest, the_class_sample_parses) {
+    const std::string tree = parse(sample("class.opl"));
+    EXPECT_EQ(tree.find("error"), std::string::npos) << tree;
+    EXPECT_NE(tree.find("(class Animal"), std::string::npos);
+    EXPECT_NE(tree.find("(class Dog (extends Animal)"), std::string::npos);
 }

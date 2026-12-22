@@ -33,6 +33,7 @@ namespace opl {
             { "LOAD_FREE",              3, +1 },
             { "LOAD_GLOBAL",            3, +1 },
             { "STORE_GLOBAL",           3, -1 },
+            { "LOAD_THIS",              1, +1 },
 
             { "UNARY",                  2,  0 },
             { "NOT",                    1,  0 },
@@ -54,7 +55,10 @@ namespace opl {
 
             { "CALL",                   2, DYNAMIC },
             { "CALL_METHOD",            4, DYNAMIC },
+            { "CALL_SUPER",             4, DYNAMIC },
+            { "NEW",                    2, DYNAMIC },
             { "MAKE_FUNCTION",          0, +1 },
+            { "BUILD_CLASS",            0, DYNAMIC },
             { "RETURN",                 1, -1 },
 
             { "JUMP",                   5,  0 },
@@ -78,6 +82,10 @@ namespace opl {
         if (op == opcode::_make_function) {
             return 4 + 3 * static_cast<size_t>(ins[3]);     // opcode, u16 code, u8 n, n captures
         }
+        if (op == opcode::_build_class) {
+            // opcode, u16 name, u8 has_base, u16 n, n members of 3 bytes
+            return 6 + 3 * static_cast<size_t>(read_u16(ins + 4));
+        }
         return row(op).size;
     }
     int stack_effect(const uint8_t* ins) {
@@ -88,7 +96,18 @@ namespace opl {
         case opcode::_call:
             return -static_cast<int>(ins[1]);
         case opcode::_call_method:
+        case opcode::_call_super:
             return -static_cast<int>(ins[3]);
+        case opcode::_new:
+            return -static_cast<int>(ins[1]);
+        case opcode::_build_class: {
+            // The base class, if any, and a value for every member except a field (kind 0).
+            int values = ins[3] != 0 ? 1 : 0;
+            for (size_t i = 0; i < read_u16(ins + 4); ++i) {
+                values += (ins[6 + 3 * i] & 3) != 0 ? 1 : 0;
+            }
+            return 1 - values;
+        }
         default:
             return row(op).effect;
         }

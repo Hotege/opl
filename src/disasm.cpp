@@ -73,9 +73,24 @@ namespace opl {
             case opcode::_compare:
                 return tools::symbol(static_cast<compare_op>(ins[1]));
             case opcode::_call:
+            case opcode::_new:
                 return std::to_string(ins[1]);
             case opcode::_call_method:
+            case opcode::_call_super:
                 return name_of(c, read_u16(ins + 1)) + " " + std::to_string(ins[3]);
+            case opcode::_build_class: {
+                // Name, "extends" for a base class, then the members: "[public method f, private field x]".
+                static const char* const kinds[] = { "field", "method", "static_method", "static_field" };
+                static const char* const accesses[] = { "public", "protected", "private", "?" };
+                std::string text = name_of(c, read_u16(ins + 1)) + (ins[3] ? " extends [" : " [");
+                for (size_t i = 0; i < read_u16(ins + 4); ++i) {
+                    const uint8_t* entry = ins + 6 + 3 * i;
+                    text += i ? ", " : "";
+                    text += std::string(accesses[(entry[0] >> 2) & 3]) + " " + kinds[entry[0] & 3] + " " +
+                        name_of(c, read_u16(entry + 1));
+                }
+                return text + "]";
+            }
             case opcode::_make_function: {
                 object* value = nullptr;
                 std::string text = "?";

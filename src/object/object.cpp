@@ -70,6 +70,9 @@ namespace opl {
     object* object::call_method(vm&, const char* name, object**, size_t) {
         tools::fail("'%s' object has no method '%s'", type_name(), name);
     }
+    function* object::find_method(vm&, const char*) {
+        return nullptr;
+    }
     object* object::get_attr(vm&, const char* name) {
         tools::fail("'%s' object has no attribute '%s'", type_name(), name);
     }

@@ -18,6 +18,7 @@
  * Classes:
  *   values      integer, fixed, boolean, string, dict, null
  *   callables   function, native_function
+ *   user types  class_object (a class), instance (an object made by new)
  *   internal    code, cell   (not reachable from opl source code)
  */
 
@@ -30,6 +31,8 @@ namespace opl {
     class OPL_EXPORT vm;        // owns the collector, see vm.h
     class OPL_EXPORT gc;        // mark and sweep collector, see gc.h
     class OPL_EXPORT string;
+    class OPL_EXPORT function;
+    class OPL_EXPORT class_object;
 
     /** @brief Prefix operators. ! is not here: it is truthy() negated. */
     enum class unary_op {
@@ -161,11 +164,26 @@ namespace opl {
         virtual object* call_method(vm& m, const char* name, object** args, size_t argc);
 
         /**
-         * @brief x.name without parentheses. Default: a runtime error, which
-         *        is what every type does today: a name after a dot is only a
-         *        method when it is called, and is never a dict key.
+         * @brief The method that a call a.name(args...) runs, when it is a
+         *        function written in opl, or nullptr when the method is a
+         *        built-in one that call_method() runs.
          *
-         * It is here for the types that will have fields (instances).
+         * The vm asks this first. A method written in opl must run in the vm's
+         * own loop, as a new frame, and not through call_method(): a call of
+         * call_method() would run it on the C++ stack, where a recursive method
+         * would overflow it, and where the collector must not run. The object
+         * itself is the first operand of the call: the method reads it as this.
+         *
+         * Default: nullptr. instance and class_object throw when the name is
+         * not a method they can run.
+         */
+        virtual function* find_method(vm& m, const char* name);
+
+        /**
+         * @brief x.name without parentheses: a field of an instance or a static
+         *        field of a class. Default: a runtime error, which is what the
+         *        other types do: a name after a dot is only a method when it is
+         *        called, and is never a dict key.
          */
         virtual object* get_attr(vm& m, const char* name);
         /** @brief x.name = value. Default: a runtime error, like get_attr(). */

@@ -31,6 +31,10 @@ namespace opl {
      * into the program, because the native function may hold objects that the
      * collector cannot see.
      *
+     * Methods and constructors run in the same loop as the other functions:
+     * a method call or a new pushes a frame, so they use neither the C++ stack
+     * nor stop the collector. See object::find_method().
+     *
      * A native function print is defined in every vm. It writes its arguments
      * separated by a space, and a new line, to the output of the vm.
      */
@@ -96,6 +100,14 @@ namespace opl {
          * @return The result of the function, never nullptr.
          */
         object* call_function(function* fn, object** args, size_t argc);
+        /**
+         * @brief The class in which the code that is running now was written,
+         *        or nullptr when it was not written in a class.
+         *
+         * It is the owner of the function of the innermost frame. The members
+         * of a class use it to tell who may use a private or protected member.
+         */
+        class_object* running_class() const;
     private:
         class _vm* impl;        // pimpl: the actual state is defined in vm.cpp
     };

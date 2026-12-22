@@ -15,7 +15,10 @@
 #include <opl/object/native_function.h>
 #include <opl/object/string.h>
 
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -74,6 +77,16 @@ namespace {
                 return out + "error: " + vm.error_message();
             }
             return out;
+        }
+        // The first line of the error of a program (its message, without the frames), or "" if it ran.
+        std::string error_of(const std::string& source) {
+            const std::string result = run(source);
+            const size_t at = result.find("error: ");
+            if (at == std::string::npos) {
+                return "";
+            }
+            const std::string text = result.substr(at + 7);
+            return text.substr(0, text.find('\n'));
         }
         std::string show(opl::object* value) {
             const opl::string* text = value->to_string(vm);
@@ -425,4 +438,602 @@ TEST_F(oplVmTest, a_function_outlives_the_code_of_the_program_that_defined_it) {
 TEST_F(oplVmTest, a_function_without_a_return_gives_null_and_return_without_a_value_does_too) {
     EXPECT_EQ(run("function a()\nend\nfunction b()\n    return\nend\nfunction c(x)\n    if x\n        return 1\n    end\nend\n"
         "print(a(), b(), c(true), c(false))\n"), "null null 1 null\n");
+}
+
+// ---- null ----
+
+TEST_F(oplVmTest, null_is_a_literal) {
+    EXPECT_EQ(run("print(null)\nx = null\nprint(x == null, x != null, x)\n"), "null\ntrue false null\n");
+    // It is the value that a function without a return gives, and it is false in a condition.
+    EXPECT_EQ(run("function f()\nend\nprint(f() == null)\nif null\n    print(1)\nelse\n    print(2)\nend\n"), "true\n2\n");
+    EXPECT_EQ(run("d = {\"k\": null}\nprint(d[\"k\"], d.has(\"k\"))\n"), "null true\n");
+    EXPECT_EQ(error_of("print(null + 1)\n"), "unsupported operand types for +: 'null' and 'integer'");
+    EXPECT_EQ(error_of("null.f()\n"), "'null' object has no method 'f'");
+}
+
+// ---- Classes: instances, fields and methods ----
+
+TEST_F(oplVmTest, a_class_makes_instances_with_fields_and_methods) {
+    const std::string point = R"opl(
+class Point
+public:
+    x
+    y
+    function init(x, y)
+        this.x = x
+        this.y = y
+    end
+    function sum()
+        return this.x + this.y
+    end
+end
+)opl";
+    EXPECT_EQ(run(point + "p = new Point(3, 4)\nprint(p.x, p.y, p.sum())\np.x = 10\nprint(p.sum())\nprint(p)\nprint(Point)\n"),
+        "3 4 7\n14\n<Point object>\n<class Point>\n");
+    // Two instances do not share their fields.
+    EXPECT_EQ(run(point + "a = new Point(1, 2)\nb = new Point(5, 6)\na.x += 100\nprint(a.x, b.x)\nprint(a == a, a == b)\n"),
+        "101 5\ntrue false\n");
+    // A field that was not assigned is null.
+    EXPECT_EQ(run("class A\npublic:\nx\nend\nprint(new A().x)\n"), "null\n");
+    // What init returns does not matter: new gives the object.
+    EXPECT_EQ(run("class A\npublic:\nfunction init()\nreturn 5\nend\nend\nprint(new A())\n"), "<A object>\n");
+    // A class without init takes no arguments. new can be a statement.
+    EXPECT_EQ(run("class A\nend\nprint(new A())\n"), "<A object>\n");
+    EXPECT_EQ(run("class A\npublic:\nfunction init(n)\nprint(\"init\", n)\nend\nend\nnew A(1)\nnew A(2)\n"), "init 1\ninit 2\n");
+    // A class is made when its statement runs, not before. (A name that no run has used yet, as globals stay between runs.)
+    std::string later = point;
+    later.replace(later.find("Point"), 5, "Later");
+    EXPECT_EQ(run("print((new Later(1, 2)).sum())\n" + later), "error: undefined variable 'Later'\n  at <main>, line 1");
+    // Instances can be dict keys, by identity.
+    EXPECT_EQ(run("class A\nend\na = new A()\nd = {}\nd[a] = 1\nd[new A()] = 2\nprint(d[a], d.size())\n"), "1 2\n");
+}
+
+TEST_F(oplVmTest, the_class_sample_runs) {
+    std::ifstream file(std::filesystem::path(CODES) / "class.opl", std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    std::string source{ std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+    EXPECT_EQ(run(source), "Rex says woof!\n2\nTom says meow\n2\n2 2\ntrue\n");
+}
+
+TEST_F(oplVmTest, the_errors_of_new_and_of_calling_a_class) {
+    EXPECT_EQ(run("class A\nend\nnew A(1)\n"), "error: A() takes 0 argument(s) but 1 were given\n  at <main>, line 3");
+    EXPECT_EQ(run("class A\npublic:\nfunction init(a)\nend\nend\nnew A(1, 2)\n"),
+        "error: A.init() takes 1 argument(s) but 2 were given\n  at <main>, line 6");
+    EXPECT_EQ(error_of("class A\nend\nA()\n"), "class 'A' must be created with 'new'");
+    EXPECT_EQ(error_of("function f()\nend\nnew f()\n"), "'function' object is not a class");
+    EXPECT_EQ(error_of("new 5()\n"), "'integer' object is not a class");
+    EXPECT_EQ(error_of("class A\nend\nnew A()()\n"), "'A' object is not callable");
+    EXPECT_EQ(error_of("class A\nend\nx = new A() + 1\n"), "unsupported operand types for +: 'A' and 'integer'");
+}
+
+TEST_F(oplVmTest, a_method_must_be_called_and_a_field_must_not_be) {
+    const std::string a = "class A\npublic:\nx\nfunction f()\nreturn 1\nend\nend\na = new A()\n";
+    EXPECT_EQ(error_of(a + "print(a.zzz)\n"), "'A' object has no attribute 'zzz'");
+    EXPECT_EQ(error_of(a + "a.zzz = 1\n"), "'A' object has no attribute 'zzz'");
+    EXPECT_EQ(error_of(a + "a.zzz()\n"), "class 'A' has no method 'zzz'");
+    EXPECT_EQ(error_of(a + "print(a.f)\n"), "'f' is a method: call it with parentheses");
+    EXPECT_EQ(error_of(a + "a.f = 1\n"), "'f' is a method and cannot be assigned");
+    // A field is not a method, even when it holds a function: the parentheses decide, as for a dict.
+    EXPECT_EQ(error_of(a + "a.x()\n"), "'x' is a field, not a method");
+    EXPECT_EQ(run(a + "function g()\nreturn 7\nend\na.x = g\nh = a.x\nprint(h())\n"), "7\n");
+    // The trace shows the class of a method.
+    EXPECT_EQ(run("class A\npublic:\nfunction boom()\nreturn 1 // 0\nend\nend\nnew A().boom()\n"),
+        "error: integer division by zero\n  at A.boom, line 4\n  at <main>, line 7");
+    EXPECT_EQ(run("class A\npublic:\nfunction init()\nreturn 1 // 0\nend\nend\nnew A()\n"),
+        "error: integer division by zero\n  at A.init, line 4\n  at <main>, line 7");
+}
+
+// ---- Classes: access ----
+
+TEST_F(oplVmTest, private_members_are_for_the_methods_of_their_own_class) {
+    const std::string account = R"opl(
+class Account
+private:
+    balance
+    function check(n)
+        return n <= this.balance
+    end
+public:
+    function init(b)
+        this.balance = b
+    end
+    function can_pay(n)
+        return this.check(n)
+    end
+    function same_balance(other)
+        return this.balance == other.balance
+    end
+end
+a = new Account(10)
+)opl";
+    // The methods of the class can use them, also on another instance of it.
+    EXPECT_EQ(run(account + "print(a.can_pay(5), a.can_pay(50))\nprint(a.same_balance(new Account(10)))\n"),
+        "true false\ntrue\n");
+    // Nobody else can.
+    EXPECT_EQ(error_of(account + "print(a.balance)\n"), "'balance' is a private member of class 'Account'");
+    EXPECT_EQ(error_of(account + "a.balance = 0\n"), "'balance' is a private member of class 'Account'");
+    EXPECT_EQ(error_of(account + "a.check(1)\n"), "'check' is a private member of class 'Account'");
+    // Also not a function that is not in a class, or the methods of another class.
+    EXPECT_EQ(error_of(account + "function peek(x)\nreturn x.balance\nend\npeek(a)\n"),
+        "'balance' is a private member of class 'Account'");
+    EXPECT_EQ(error_of(account + "class Thief\npublic:\nfunction steal(x)\nreturn x.balance\nend\nend\nnew Thief().steal(a)\n"),
+        "'balance' is a private member of class 'Account'");
+    // A function that is defined in a method is in the class too, wherever it is called.
+    EXPECT_EQ(run(R"opl(
+class A
+private:
+    x
+public:
+    function init()
+        this.x = 7
+    end
+    function getter()
+        function get()
+            return this.x
+        end
+        return get
+    end
+end
+g = new A().getter()
+print(g())
+)opl"), "7\n");
+}
+
+TEST_F(oplVmTest, what_comes_before_the_first_specifier_is_private) {
+    const std::string a = "class A\nx\nfunction f()\nreturn 1\nend\npublic:\nfunction init()\nthis.x = 1\nend\nfunction g()\nreturn this.f() + this.x\nend\nend\n";
+    // The class itself can use what it declared, and what is public is for everyone.
+    EXPECT_EQ(run(a + "print(new A().g())\n"), "2\n");
+    EXPECT_EQ(error_of(a + "new A().f()\n"), "'f' is a private member of class 'A'");
+    EXPECT_EQ(error_of(a + "print(new A().x)\n"), "'x' is a private member of class 'A'");
+    // Without a public init, a class cannot be made from outside, as in C++.
+    EXPECT_EQ(error_of("class A\nfunction init()\nend\nend\nnew A()\n"), "'init' is a private member of class 'A'");
+    // The specifier holds until the next one.
+    EXPECT_EQ(error_of("class A\npublic:\nx\nprivate:\ny\nz\nend\na = new A()\nprint(a.x)\nprint(a.y)\n"),
+        "'y' is a private member of class 'A'");
+    EXPECT_EQ(error_of("class A\npublic:\nx\nprivate:\ny\nz\npublic:\nw\nend\na = new A()\nprint(a.w, a.x)\nprint(a.z)\n"),
+        "'z' is a private member of class 'A'");
+}
+
+TEST_F(oplVmTest, protected_members_are_for_the_class_and_the_classes_derived_from_it) {
+    const std::string classes = R"opl(
+class A
+protected:
+    secret
+    function peek()
+        return this.secret
+    end
+public:
+    function init()
+        this.secret = 42
+    end
+end
+class B extends A
+public:
+    function reveal()
+        return this.secret + this.peek()
+    end
+end
+)opl";
+    EXPECT_EQ(run(classes + "print(new B().reveal())\n"), "84\n");
+    EXPECT_EQ(error_of(classes + "new B().peek()\n"), "'peek' is a protected member of class 'A'");
+    EXPECT_EQ(error_of(classes + "print(new B().secret)\n"), "'secret' is a protected member of class 'A'");
+    EXPECT_EQ(error_of(classes + "class C\npublic:\nfunction f(a)\nreturn a.secret\nend\nend\nnew C().f(new A())\n"),
+        "'secret' is a protected member of class 'A'");
+}
+
+TEST_F(oplVmTest, a_private_member_of_a_base_class_is_not_for_the_derived_class) {
+    const std::string classes = R"opl(
+class A
+private:
+    x
+    function hidden()
+        return 1
+    end
+public:
+    function init()
+        this.x = 1
+    end
+    function through_base()
+        return this.x + this.hidden()
+    end
+end
+class B extends A
+public:
+    function read()
+        return this.x
+    end
+    function call_hidden()
+        return this.hidden()
+    end
+    function call_super_hidden()
+        return super.hidden()
+    end
+end
+)opl";
+    // The methods of A still work on a B.
+    EXPECT_EQ(run(classes + "print(new B().through_base())\n"), "2\n");
+    EXPECT_EQ(error_of(classes + "new B().read()\n"), "'x' is a private member of class 'A'");
+    EXPECT_EQ(error_of(classes + "new B().call_hidden()\n"), "'hidden' is a private member of class 'A'");
+    EXPECT_EQ(error_of(classes + "new B().call_super_hidden()\n"), "'hidden' is a private member of class 'A'");
+}
+
+TEST_F(oplVmTest, a_private_constructor_can_be_used_by_a_static_method_of_the_class) {
+    const std::string single = R"opl(
+class Single
+private:
+    function init()
+        print("made")
+    end
+public:
+    static function make()
+        return new Single()
+    end
+end
+)opl";
+    EXPECT_EQ(run(single + "print(Single.make())\n"), "made\n<Single object>\n");
+    EXPECT_EQ(error_of(single + "new Single()\n"), "'init' is a private member of class 'Single'");
+}
+
+// ---- Classes: static members ----
+
+TEST_F(oplVmTest, static_methods_and_fields_belong_to_the_class) {
+    const std::string counter = R"opl(
+class Counter
+public:
+    static count = 10
+    static unset
+    static function make()
+        Counter.count += 1
+        return new Counter()
+    end
+    function get()
+        return Counter.count
+    end
+end
+)opl";
+    EXPECT_EQ(run(counter + "c = Counter.make()\nprint(Counter.count, c.get(), Counter.make().get())\n"), "11 11 12\n");
+    // They can be reached through an instance too, as in C++.
+    EXPECT_EQ(run(counter + "c = new Counter()\nCounter.count = 100\nprint(c.count)\nc.count = 5\nprint(Counter.count)\nprint(c.make().get())\n"),
+        "100\n5\n6\n");
+    EXPECT_EQ(run(counter + "print(Counter.unset)\n"), "null\n");
+    // The first value of a static field is worked out once, when the class is made, and can be any expression.
+    EXPECT_EQ(run("n = {\"v\": 0}\nfunction next()\nn[\"v\"] += 1\nreturn n[\"v\"]\nend\nclass Once\npublic:\nstatic k = next() * 10\nend\nnew Once()\nnew Once()\nprint(Once.k, n[\"v\"])\n"),
+        "10 1\n");
+    // Derived classes share the static members of the base, and a write goes to the one that declares it.
+    EXPECT_EQ(run("class A\npublic:\nstatic n = 1\nstatic function twice()\nreturn A.n * 2\nend\nend\nclass B extends A\nend\n"
+        "B.n = 5\nprint(A.n, B.n, B.twice())\n"), "5 5 10\n");
+    // A static method has no instance, and a method needs one.
+    EXPECT_EQ(error_of(counter + "Counter.get()\n"), "'get' is a method of the instances of class 'Counter': call it on an instance");
+    EXPECT_EQ(error_of("class A\npublic:\nx\nend\nprint(A.x)\n"), "'x' is a field of the instances of class 'A': read it on an instance");
+    EXPECT_EQ(error_of("class A\npublic:\nx\nend\nA.x = 1\n"), "'x' is a field of the instances of class 'A': assign it on an instance");
+    EXPECT_EQ(error_of(counter + "Counter.nope()\n"), "class 'Counter' has no method 'nope'");
+    EXPECT_EQ(error_of(counter + "print(Counter.nope)\n"), "class 'Counter' has no attribute 'nope'");
+    EXPECT_EQ(error_of(counter + "Counter.nope = 1\n"), "class 'Counter' has no attribute 'nope'");
+    EXPECT_EQ(error_of(counter + "print(Counter.get)\n"), "'get' is a method: call it with parentheses");
+    EXPECT_EQ(error_of(counter + "Counter.get = 1\n"), "'get' is a method and cannot be assigned");
+}
+
+TEST_F(oplVmTest, static_members_follow_the_access_rules) {
+    const std::string a = "class A\nprivate:\nstatic secret = 1\nstatic function helper()\nreturn A.secret\nend\n"
+        "public:\nstatic function open()\nreturn A.helper() + A.secret\nend\nend\n";
+    EXPECT_EQ(run(a + "print(A.open())\n"), "2\n");
+    EXPECT_EQ(error_of(a + "A.helper()\n"), "'helper' is a private member of class 'A'");
+    EXPECT_EQ(error_of(a + "print(A.secret)\n"), "'secret' is a private member of class 'A'");
+    EXPECT_EQ(error_of(a + "A.secret = 2\n"), "'secret' is a private member of class 'A'");
+}
+
+// ---- Classes: inheritance ----
+
+TEST_F(oplVmTest, a_derived_class_overrides_and_reaches_the_base_with_super) {
+    const std::string chain = R"opl(
+class A
+public:
+    function who()
+        return "A"
+    end
+    function hello()
+        return "hello from " + this.who()
+    end
+end
+class B extends A
+public:
+    function who()
+        return "B>" + super.who()
+    end
+end
+class C extends B
+public:
+    function who()
+        return "C>" + super.who()
+    end
+end
+)opl";
+    // super starts from the base of the class in which the method was written, so the
+    // call in B.who goes to A and not back to B, whatever the class of the object is.
+    EXPECT_EQ(run(chain + "print(new C().who())\nprint(new C().hello())\nprint(new B().who())\nprint(new A().who())\n"),
+        "C>B>A\nhello from C>B>A\nB>A\nA\n");
+    // A method that is not overridden is inherited from further up.
+    EXPECT_EQ(run(chain + "class D extends C\nend\nprint(new D().hello())\n"), "hello from C>B>A\n");
+}
+
+TEST_F(oplVmTest, fields_and_the_constructor_are_inherited) {
+    const std::string classes = R"opl(
+class Shape
+public:
+    name
+    function init(name)
+        this.name = name
+    end
+    function describe()
+        return this.name
+    end
+end
+class Rect extends Shape
+public:
+    w
+    h
+    function init(w, h)
+        super.init("rect")
+        this.w = w
+        this.h = h
+    end
+    function area()
+        return this.w * this.h
+    end
+end
+class Square extends Rect
+public:
+    function init(side)
+        super.init(side, side)
+    end
+end
+class Plain extends Shape
+end
+)opl";
+    EXPECT_EQ(run(classes + "r = new Rect(2, 3)\nprint(r.describe(), r.area(), r.name, r.w)\n"), "rect 6 rect 2\n");
+    EXPECT_EQ(run(classes + "s = new Square(4)\nprint(s.describe(), s.area())\n"), "rect 16\n");
+    // A class without an init of its own uses the one of its base.
+    EXPECT_EQ(run(classes + "p = new Plain(\"p\")\nprint(p.describe())\n"), "p\n");
+    EXPECT_EQ(error_of(classes + "new Plain()\n"), "Shape.init() takes 1 argument(s) but 0 were given");
+    // super is for a method that exists.
+    EXPECT_EQ(error_of("class A\nend\nclass B extends A\npublic:\nfunction init()\nsuper.init()\nend\nend\nnew B()\n"),
+        "class 'A' has no method 'init'");
+    EXPECT_EQ(error_of("class A\npublic:\nx\nend\nclass B extends A\npublic:\nfunction f()\nsuper.x()\nend\nend\nnew B().f()\n"),
+        "'x' is a field, not a method");
+}
+
+TEST_F(oplVmTest, super_and_this_work_inside_a_function_in_a_method) {
+    EXPECT_EQ(run(R"opl(
+class A
+public:
+    function f()
+        return 1
+    end
+end
+class B extends A
+public:
+    function f()
+        function inner()
+            return super.f() + 10
+        end
+        return inner()
+    end
+end
+print(new B().f())
+)opl"), "11\n");
+    // this lives on in a function that is returned, and the instance with it.
+    EXPECT_EQ(run(R"opl(
+class Counter
+public:
+    n
+    function init()
+        this.n = 0
+    end
+    function incrementer()
+        function inc()
+            this.n += 1
+            return this.n
+        end
+        return inc
+    end
+end
+c = new Counter()
+f = c.incrementer()
+f()
+f()
+print(f(), c.n)
+)opl"), "3 3\n");
+}
+
+TEST_F(oplVmTest, a_derived_class_cannot_redeclare_what_its_base_has) {
+    EXPECT_EQ(error_of("class A\npublic:\nx\nend\nclass B extends A\npublic:\nx\nend\n"),
+        "class 'B' cannot declare 'x', which is already a member of class 'A'");
+    EXPECT_EQ(error_of("class A\npublic:\nfunction f()\nend\nend\nclass B extends A\npublic:\nf\nend\n"),
+        "class 'B' cannot declare 'f', which is already a member of class 'A'");
+    EXPECT_EQ(error_of("class A\npublic:\nstatic n\nend\nclass B extends A\npublic:\nstatic n\nend\n"),
+        "class 'B' cannot declare 'n', which is already a member of class 'A'");
+    EXPECT_EQ(error_of("class A\npublic:\nx\nend\nclass B extends A\npublic:\nfunction x()\nend\nend\n"),
+        "class 'B' cannot override 'x' of class 'A' with a method");
+    EXPECT_EQ(error_of("class A\npublic:\nfunction f()\nend\nend\nclass B extends A\npublic:\nstatic function f()\nend\nend\n"),
+        "class 'B' cannot override 'f' of class 'A' with a static method");
+    // A method may override a method, and a static method a static method.
+    EXPECT_EQ(run("class A\npublic:\nfunction f()\nreturn 1\nend\nstatic function g()\nreturn 1\nend\nend\n"
+        "class B extends A\npublic:\nfunction f()\nreturn 2\nend\nstatic function g()\nreturn 2\nend\nend\n"
+        "print(new B().f(), B.g(), A.g())\n"), "2 2 1\n");
+    EXPECT_EQ(error_of("class B extends 5\nend\n"), "'integer' object cannot be a base class");
+    EXPECT_EQ(error_of("x = null\nclass B extends x\nend\n"), "'null' object cannot be a base class");
+    EXPECT_EQ(error_of("class A\nend\nclass B extends new A()\nend\n"), "'A' object cannot be a base class");
+}
+
+// ---- Classes: scope ----
+
+TEST_F(oplVmTest, a_class_can_use_the_variables_around_it) {
+    EXPECT_EQ(run(R"opl(
+function make(prefix)
+    class Greeter
+    public:
+        function greet(n)
+            return prefix + n
+        end
+    end
+    return new Greeter()
+end
+print(make("hi ").greet("bob"), make("yo ").greet("al"))
+)opl"), "hi bob yo al\n");
+    // A method can make instances of its own class, when the class is a local variable too.
+    EXPECT_EQ(run(R"opl(
+function make()
+    class K
+    public:
+        function me()
+            return new K()
+        end
+    end
+    return new K()
+end
+print(make().me().me())
+)opl"), "<K object>\n");
+    // A method can use a class that is made after it, which is found by name when it runs.
+    EXPECT_EQ(run("class A\npublic:\nfunction make()\nreturn new B()\nend\nend\nclass B\nend\nprint(new A().make())\n"),
+        "<B object>\n");
+    // Each round of a loop makes a class of its own.
+    EXPECT_EQ(run(R"opl(
+function make(n)
+    class K
+    public:
+        function value()
+            return n
+        end
+    end
+    return new K()
+end
+i = 0
+keep = {}
+while i < 3
+    keep[i] = make(i * 10)
+    i += 1
+end
+print(keep[0].value(), keep[1].value(), keep[2].value())
+)opl"), "0 10 20\n");
+    // The base class and the first value of a static field cannot see the name of the class.
+    EXPECT_EQ(error_of("class Selfish extends Selfish\nend\n"), "undefined variable 'Selfish'");
+    EXPECT_EQ(error_of("class Me\npublic:\nstatic me = Me\nend\n"), "undefined variable 'Me'");
+    // A class in a block of the program is local to it, like a function.
+    EXPECT_EQ(run("if true\n    class Inner\n    end\n    print(new Inner())\nend\nprint(new Inner())\n"),
+        "<Inner object>\nerror: undefined variable 'Inner'\n  at <main>, line 6");
+}
+
+TEST_F(oplVmTest, errors_that_the_compiler_finds_in_classes) {
+    EXPECT_EQ(run("class A\npublic:\nx\nx\nend\n"), "compile error: Duplicate member 'x' in class 'A' @18");
+    EXPECT_EQ(run("class A\npublic:\nx\nfunction x()\nend\nend\n"), "compile error: Duplicate member 'x' in class 'A' @27");
+    EXPECT_EQ(run("class A\npublic:\nfunction f()\nend\nstatic function f()\nend\nend\n"),
+        "compile error: Duplicate member 'f' in class 'A' @49");
+    EXPECT_EQ(run("class A\npublic:\ninit\nend\n"),
+        "compile error: 'init' is the constructor: it must be a method that is not static @16");
+    EXPECT_EQ(run("class A\npublic:\nstatic init\nend\n"),
+        "compile error: 'init' is the constructor: it must be a method that is not static @23");
+    EXPECT_EQ(run("class A\npublic:\nstatic function init()\nend\nend\n"),
+        "compile error: 'init' is the constructor: it must be a method that is not static @32");
+    EXPECT_EQ(run("class A\nfunction f(a, a)\nend\nend\n"), "compile error: Duplicate parameter 'a' @22");
+}
+
+// ---- Classes: the machine ----
+
+TEST_F(oplVmTest, methods_and_constructors_do_not_use_the_c_stack) {
+    EXPECT_EQ(run("class R\npublic:\nfunction down(n)\nif n == 0\nreturn 0\nend\nreturn 1 + this.down(n - 1)\nend\nend\n"
+        "print(new R().down(5000))\n"), "5000\n");
+    // The same for a method that goes through super, and a constructor that makes another object.
+    EXPECT_EQ(run("class A\npublic:\nfunction down(n)\nif n == 0\nreturn 0\nend\nreturn 1 + this.down(n - 1)\nend\nend\n"
+        "class B extends A\npublic:\nfunction down(n)\nreturn super.down(n)\nend\nend\nprint(new B().down(4000))\n"), "4000\n");
+    EXPECT_EQ(run("class N\npublic:\ndepth\nfunction init(n)\nif n > 0\nthis.depth = new N(n - 1).depth + 1\nelse\nthis.depth = 0\nend\nend\nend\n"
+        "print(new N(4000).depth)\n"), "4000\n");
+    // A runaway recursion is an error, not a crash.
+    EXPECT_EQ(error_of("class A\npublic:\nfunction forever()\nreturn this.forever()\nend\nend\nnew A().forever()\n"),
+        "maximum call depth exceeded");
+    EXPECT_EQ(error_of("class A\npublic:\nfunction init()\nnew A()\nend\nend\nnew A()\n"), "maximum call depth exceeded");
+    EXPECT_EQ(error_of("class A\npublic:\nfunction forever()\nreturn this.forever()\nend\nend\nclass B extends A\npublic:\n"
+        "function forever()\nreturn super.forever()\nend\nend\nnew B().forever()\n"), "maximum call depth exceeded");
+}
+
+TEST_F(oplVmTest, instances_and_classes_survive_the_collections) {
+    // Only the fields lead to the inner box, and the callee slot of a method to its object.
+    EXPECT_EQ(run(R"opl(
+class Box
+public:
+    item
+    function init(item)
+        this.item = item
+    end
+    function churn()
+        i = 0
+        while i < 30000
+            junk = {"i": i}
+            junk["self"] = junk
+            i += 1
+        end
+        return this.item.item
+    end
+end
+keep = new Box(new Box("a" + "b"))
+i = 0
+while i < 30000
+    junk = {"i": i}
+    junk["self"] = junk
+    b = new Box(junk)
+    i += 1
+end
+print(keep.item.item)
+print(new Box(new Box("x" + "y")).churn())
+)opl"), "ab\nxy\n");
+    // A linked list of instances.
+    EXPECT_EQ(run(R"opl(
+class Node
+public:
+    next
+    value
+    function init(v, next)
+        this.value = v
+        this.next = next
+    end
+end
+head = null
+i = 0
+while i < 5000
+    head = new Node(i, head)
+    junk = {"i": i}
+    i += 1
+end
+sum = 0
+n = head
+while n != null
+    sum += n.value
+    n = n.next
+end
+print(sum)
+)opl"), "12497500\n");
+    // A class that is only known by its instances, with its methods and their code.
+    EXPECT_EQ(run(R"opl(
+function make()
+    class Temp
+    public:
+        static tag = "t" + "g"
+        function hi()
+            return "hi " + Temp.tag
+        end
+    end
+    return new Temp()
+end
+t = make()
+i = 0
+while i < 30000
+    junk = {"i": i}
+    i += 1
+end
+print(t.hi())
+)opl"), "hi tg\n");
+}
+
+TEST_F(oplVmTest, instances_that_refer_to_themselves_are_garbage_like_any_other_cycle) {
+    EXPECT_EQ(run("class A\npublic:\nme\nend\ni = 0\nwhile i < 100000\n    a = new A()\n    a.me = a\n    i += 1\nend\n"), "");
+    EXPECT_LT(vm.heap().count(), 5000u);
 }

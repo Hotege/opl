@@ -1,0 +1,53 @@
+# Classes: fields, methods, access, static members and inheritance.
+# Access works like C++: what comes before the first specifier is private.
+
+class Animal
+protected:
+    name
+    sound
+public:
+    static count = 0
+
+    function init(name, sound)
+        this.name = name
+        this.sound = sound
+        Animal.count += 1
+    end
+    function speak()
+        return this.name + " says " + this.sound
+    end
+    static function total()
+        return Animal.count
+    end
+end
+
+class Dog extends Animal
+private:
+    tricks
+public:
+    function init(name)
+        super.init(name, "woof")
+        this.tricks = {}
+    end
+    function learn(trick)
+        this.tricks[trick] = true
+        return this
+    end
+    function trick_count()
+        return this.tricks.size()
+    end
+    function speak()
+        return super.speak() + "!"
+    end
+end
+
+d = new Dog("Rex")
+d.learn("sit").learn("roll")
+print(d.speak())
+print(d.trick_count())
+a = new Animal("Tom", "meow")
+print(a.speak())
+print(Animal.total())
+print(Animal.count, Dog.count)
+x = null
+print(x == null)

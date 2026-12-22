@@ -173,3 +173,71 @@ TEST(oplLexerNewlineTest, rescan) {
     ASSERT_TRUE(lex.get_token(t, 1));
     EXPECT_FALSE(t.newline_before);
 }
+
+// ---- Keywords of classes ----
+
+// The token types of the words of src, without the _eof.
+static std::vector<opl::lexer::token_type> types_of(const char* src) {
+    opl::lexer lex(src);
+    lex.scan();
+    std::vector<opl::lexer::token_type> types;
+    opl::lexer::token t;
+    for (size_t i = 0; lex.get_token(t, i); ++i) {
+        if (t.type != opl::lexer::token_type::_eof) {
+            types.push_back(t.type);
+        }
+    }
+    return types;
+}
+
+TEST(oplLexerKeywordTest, the_words_of_classes_are_keywords) {
+    using tt = opl::lexer::token_type;
+    const std::vector<tt> expected = {
+        tt::_null, tt::_class, tt::_extends, tt::_new, tt::_this, tt::_super,
+        tt::_static, tt::_public, tt::_protected, tt::_private,
+    };
+    EXPECT_EQ(types_of("null class extends new this super static public protected private"), expected);
+    // They end where the next token starts.
+    const std::vector<tt> access = { tt::_public, tt::_colon, tt::_private, tt::_colon, tt::_protected, tt::_colon };
+    EXPECT_EQ(types_of("public:private:protected:"), access);
+    const std::vector<tt> call = { tt::_new, tt::_identifier, tt::_l_paren, tt::_number, tt::_r_paren, tt::_dot, tt::_identifier };
+    EXPECT_EQ(types_of("new Point(1).x"), call);
+    const std::vector<tt> super_call = { tt::_super, tt::_dot, tt::_identifier, tt::_l_paren, tt::_r_paren };
+    EXPECT_EQ(types_of("super.init()"), super_call);
+}
+
+TEST(oplLexerKeywordTest, a_name_that_only_starts_or_ends_with_a_keyword_is_a_name) {
+    using tt = opl::lexer::token_type;
+    const std::vector<tt> names(8, tt::_identifier);
+    EXPECT_EQ(types_of("classes newest this_ _this superb statics publicity nullable"), names);
+    EXPECT_EQ(types_of("class_ extends2 _new Super Class NULL This"),
+        std::vector<tt>(7, tt::_identifier));
+    // The case matters: these are names.
+    EXPECT_EQ(types_of("Null"), std::vector<tt>(1, tt::_identifier));
+}
+
+TEST_F(oplLexerTest, the_class_sample) {
+    ASSERT_NO_FATAL_FAILURE(load("class.opl"));
+    L->scan();
+    EXPECT_FALSE(L->has_error()) << L->error_message();
+    // The sample uses every one of the new keywords at least once.
+    std::vector<bool> seen(10, false);
+    const opl::lexer::token_type words[] = {
+        opl::lexer::token_type::_null, opl::lexer::token_type::_class, opl::lexer::token_type::_extends,
+        opl::lexer::token_type::_new, opl::lexer::token_type::_this, opl::lexer::token_type::_super,
+        opl::lexer::token_type::_static, opl::lexer::token_type::_public, opl::lexer::token_type::_protected,
+        opl::lexer::token_type::_private,
+    };
+    opl::lexer::token t;
+    for (size_t i = 0; L->get_token(t, i); ++i) {
+        for (size_t k = 0; k < seen.size(); ++k) {
+            if (t.type == words[k]) {
+                seen[k] = true;
+            }
+        }
+        EXPECT_NE(t.type, opl::lexer::token_type::unknown) << i;
+    }
+    for (size_t k = 0; k < seen.size(); ++k) {
+        EXPECT_TRUE(seen[k]) << "keyword " << k << " is not used by codes/class.opl";
+    }
+}

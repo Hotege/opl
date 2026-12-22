@@ -8,6 +8,12 @@
  * a call needs no copying. The stack is allocated once, at its full size, and
  * the operating system only commits the pages that are used.
  *
+ * A method call, a new and a super call push a frame in the same way as a
+ * call of a function. The object that the method runs on (this) stays in the
+ * callee slot of the frame, where the function would be, and the method reads
+ * it from there. A frame made by new remembers that, because the value that new
+ * gives is that object, whatever init returns.
+ *
  * Errors are thrown as runtime_error by the object classes and by the vm. They
  * are caught in execute(), which adds the frames that it unwinds to the trace
  * and throws again, so that an error that passes through a native function
@@ -19,8 +25,10 @@
 #include <opl/object/function.h>      // first: it forward-declares code and cell
 #include <opl/object/boolean.h>
 #include <opl/object/cell.h>
+#include <opl/object/class_object.h>
 #include <opl/object/code.h>
 #include <opl/object/dict.h>
+#include <opl/object/instance.h>
 #include <opl/object/native_function.h>
 #include <opl/object/null.h>
 #include <opl/object/string.h>
@@ -62,6 +70,7 @@ namespace opl {
             function* fn;       // nullptr for the program
             const uint8_t* ip;
             size_t base;        // index of local slot 0 in the stack
+            bool ctor;          // made by new: the callee slot is the new object, which is the result
         };
         // Keeps count of the native functions that are running, for as long as it lives.
         class native_guard {
@@ -118,9 +127,10 @@ namespace opl {
             }
             heap.collect(roots.data(), roots.size());
         }
-        // Starts a call. The callee (or the placeholder for it) and the argc
-        // arguments are on the stack already.
-        void enter(code* body, function* fn, size_t argc) {
+        // Starts a call. The callee (or the placeholder for it, or for a method
+        // the object that it runs on) and the argc arguments are on the stack
+        // already.
+        void enter(code* body, function* fn, size_t argc, bool ctor = false) {
             if (argc != body->parameter_count()) {
                 tools::fail("%s() takes %zu argument(s) but %zu were given",
                     body->name(), body->parameter_count(), argc);
@@ -136,7 +146,7 @@ namespace opl {
                 stack[base + i] = nullptr;      // not assigned yet
             }
             sp = base + body->local_count();
-            frames.push_back({ body, fn, body->bytes(), base });
+            frames.push_back({ body, fn, body->bytes(), base, ctor });
         }
         void add_to_trace(const frame& f) {
             const size_t offset = static_cast<size_t>(f.ip - 1 - f.body->bytes());
@@ -247,6 +257,9 @@ namespace opl {
                     case opcode::_store_global:
                         globals[f->body->get_name(read_u16(ip))] = stack[--sp];
                         ip += 2;
+                        break;
+                    case opcode::_load_this:
+                        stack[sp++] = stack[f->base - 1];       // the callee slot of a method
                         break;
 
                     // ---- Operators ----
@@ -363,9 +376,59 @@ namespace opl {
                         const char* name = f->body->get_name(read_u16(ip));
                         const size_t argc = ip[2];
                         ip += 3;
-                        object* result = stack[sp - argc - 1]->call_method(m, name, &stack[sp - argc], argc);
-                        sp -= argc + 1;
-                        stack[sp++] = result;
+                        object* receiver = stack[sp - argc - 1];
+                        if (function* fn = receiver->find_method(m, name)) {
+                            // A method written in opl: a frame, with the receiver as its callee.
+                            maybe_collect();
+                            f->ip = ip;
+                            enter(fn->body(), fn, argc);
+                            f = &frames.back();
+                            ip = f->ip;
+                        } else {
+                            object* result = receiver->call_method(m, name, &stack[sp - argc], argc);
+                            sp -= argc + 1;
+                            stack[sp++] = result;
+                        }
+                        break;
+                    }
+                    case opcode::_call_super: {
+                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t argc = ip[2];
+                        ip += 3;
+                        // The base class of the class in which this code was written, and
+                        // not of the class of the object: a method that is inherited
+                        // from a middle class must go on to the base of that class.
+                        class_object* home = f->fn ? f->fn->owner() : nullptr;
+                        if (!home || !home->base()) {
+                            tools::fail("internal error: super was used outside a method of a derived class");
+                        }
+                        function* fn = home->base()->lookup_method(name, home, true);
+                        maybe_collect();
+                        f->ip = ip;
+                        enter(fn->body(), fn, argc);
+                        f = &frames.back();
+                        ip = f->ip;
+                        break;
+                    }
+                    case opcode::_new: {
+                        const size_t argc = *ip++;
+                        class_object* cls = dynamic_cast<class_object*>(stack[sp - argc - 1]);
+                        if (!cls) {
+                            tools::fail("'%s' object is not a class", stack[sp - argc - 1]->type_name());
+                        }
+                        function* init = cls->constructor(m.running_class());
+                        if (!init && argc != 0) {
+                            tools::fail("%s() takes 0 argument(s) but %zu were given", cls->name(), argc);
+                        }
+                        maybe_collect();                // the class and the arguments are on the stack
+                        instance* made = heap.make<instance>(cls);
+                        stack[sp - argc - 1] = made;    // takes the place of the class: it is this
+                        if (init) {
+                            f->ip = ip;
+                            enter(init->body(), init, argc, true);
+                            f = &frames.back();
+                            ip = f->ip;
+                        }
                         break;
                     }
                     case opcode::_make_function: {
@@ -380,11 +443,66 @@ namespace opl {
                                 ? static_cast<cell*>(stack[f->base + index])
                                 : f->fn->get_cell(index);
                         }
-                        stack[sp++] = heap.make<function>(static_cast<code*>(c), cells, count);
+                        function* made = heap.make<function>(static_cast<code*>(c), cells, count);
+                        if (f->fn) {
+                            made->set_owner(f->fn->owner());    // a function in a method belongs to its class
+                        }
+                        stack[sp++] = made;
+                        break;
+                    }
+                    case opcode::_build_class: {
+                        const char* class_name = f->body->get_name(read_u16(ip));
+                        const bool has_base = ip[2] != 0;
+                        const size_t count = read_u16(ip + 3);
+                        const uint8_t* entries = ip + 5;        // count x { u8 flags, u16 name }
+                        ip += 5 + 3 * count;
+                        // The base class, then the function or the value of each member that has one.
+                        size_t values = has_base ? 1 : 0;
+                        for (size_t i = 0; i < count; ++i) {
+                            if (static_cast<member_kind>(entries[3 * i] & 3) != member_kind::_field) {
+                                values++;
+                            }
+                        }
+                        object** items = &stack[sp - values];
+                        class_object* base = nullptr;
+                        size_t next = 0;
+                        if (has_base) {
+                            base = dynamic_cast<class_object*>(items[next++]);
+                            if (!base) {
+                                tools::fail("'%s' object cannot be a base class", items[0]->type_name());
+                            }
+                        }
+                        class_object* cls = heap.make<class_object>(class_name, base);
+                        for (size_t i = 0; i < count; ++i) {
+                            const uint8_t flags = entries[3 * i];
+                            const char* name = f->body->get_name(read_u16(entries + 3 * i + 1));
+                            const member_kind kind = static_cast<member_kind>(flags & 3);
+                            const member_access access = static_cast<member_access>(flags >> 2);
+                            switch (kind) {
+                            case member_kind::_field:
+                                cls->add_field(name, access);
+                                break;
+                            case member_kind::_method:
+                            case member_kind::_static_method: {
+                                function* fn = static_cast<function*>(items[next++]);
+                                fn->set_owner(cls);
+                                cls->add_method(name, access, fn, kind == member_kind::_static_method);
+                                break;
+                            }
+                            case member_kind::_static_field:
+                                cls->add_static_field(name, access, items[next++]);
+                                break;
+                            }
+                        }
+                        sp -= values;
+                        stack[sp++] = cls;
                         break;
                     }
                     case opcode::_return: {
                         object* result = stack[--sp];
+                        if (f->ctor) {
+                            result = stack[f->base - 1];    // new gives the object, not what init returned
+                        }
                         sp = f->base - 1;               // the callee goes too
                         frames.pop_back();
                         if (frames.size() == stop_depth) {
@@ -513,6 +631,10 @@ namespace opl {
     }
     size_t vm::error_line() const {
         return impl->error_line;
+    }
+    class_object* vm::running_class() const {
+        const _vm& v = *impl;
+        return (v.frames.empty() || !v.frames.back().fn) ? nullptr : v.frames.back().fn->owner();
     }
     object* vm::call_function(function* fn, object** args, size_t argc) {
         _vm& v = *impl;

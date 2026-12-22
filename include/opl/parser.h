@@ -17,7 +17,7 @@ namespace opl {
      * @code
      *   program   = block EOF
      *   block     = { statement }                 // one statement per line
-     *   statement = if | while | function
+     *   statement = if | while | function | class
      *             | "break" | "continue"          // only inside a loop
      *             | "return" [ expr ]             // only inside a function, and only as
      *                                             // the last statement of a block;
@@ -30,11 +30,18 @@ namespace opl {
      *               [ "else" block ] "end"
      *   while     = "while" expr block "end"
      *   function  = "function" NAME "(" [ NAME { "," NAME } ] ")" block "end"
+     *   class     = "class" NAME [ "extends" expr ] { member } "end"
+     *   member    = ( "public" | "protected" | "private" ) ":"    // for the members that follow it
+     *             | [ "static" ] function                         // a method; one per line
+     *             | NAME                                          // an instance field
+     *             | "static" NAME [ "=" expr ]                    // a static field
      *
      *   expr      = unary { binary_op unary }
      *   unary     = ( "-" | "!" | "~" ) unary | postfix
      *   postfix   = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "." NAME }
-     *   primary   = NUMBER | STRING | "true" | "false" | NAME | "(" expr ")" | dict
+     *   primary   = NUMBER | STRING | "true" | "false" | "null" | NAME | "this" | "(" expr ")" | dict
+     *             | "new" primary { "." NAME | "[" expr "]" } "(" [ expr { "," expr } ] ")"
+     *             | "super" "." NAME "(" [ expr { "," expr } ] ")"
      *   dict      = "{" [ expr ":" expr { "," expr ":" expr } ] "}"
      * @endcode
      *
@@ -57,6 +64,11 @@ namespace opl {
      *
      * A line break ends an expression, except inside (), [] and {}, and right
      * after an operator that still needs its right-hand side.
+     *
+     * "this" is only allowed in a method that is not static, and in a function
+     * defined inside such a method. "super" is allowed in the same places when
+     * the class has a base class, and only as "super.name(...)". A new, a
+     * super call or an ordinary call can stand alone as a statement.
      *
      * The tree is owned by the parser and its nodes are addressed by id. As
      * with the lexer, the implementation is hidden behind a pimpl and the
@@ -86,16 +98,25 @@ namespace opl {
             _if,        // if          | condition, block, [condition, block]..., [else block]
                         //               (an odd child count means there is an else block)
             _while,     // while       | condition, block
-            _function,  // the name    | params, block
+            _function,  // the name    | params, block (also a method of a class)
             _params,    // token after ( | name...
             _break,     // break       | (none)
             _continue,  // continue    | (none)
             _return,    // return      | [value]
             _assign,    // = += -= ... | target, value
-            _expr_stmt, // first token | call
+            _expr_stmt, // first token | call, new or super call
+            _class,     // the name    | [extends], member...
+                        //               (members are _access, _function, _field and _static
+                        //               nodes, in source order)
+            _extends,   // extends     | base class expression
+            _access,    // public, protected or private | (none)
+                        //               (applies to the members after it, up to the next one)
+            _static,    // static      | function or field
+            _field,     // the name    | [initial value]
+                        //               (only a static field can have an initial value)
 
             // ---- Expressions ----
-            _literal,   // number, string, true or false | (none)
+            _literal,   // number, string, true, false or null | (none)
             _name,      // identifier  | (none)
             _unary,     // - ! ~       | operand
             _binary,    // operator    | left, right
@@ -104,6 +125,9 @@ namespace opl {
             _member,    // member name | object
             _dict,      // {           | [key, value]...
                         //               (two children per entry, in source order)
+            _this,      // this        | (none)
+            _new,       // new         | class expression, argument...
+            _super_call, // method name | argument...   (super.name(arguments))
         };
         /** @brief A node of the syntax tree. Children are read with get_child(). */
         struct node {

@@ -14,10 +14,12 @@
 #include <opl/vm.h>
 #include <opl/object/boolean.h>
 #include <opl/object/cell.h>
+#include <opl/object/class_object.h>
 #include <opl/object/code.h>
 #include <opl/object/dict.h>
 #include <opl/object/fixed.h>
 #include <opl/object/function.h>
+#include <opl/object/instance.h>
 #include <opl/object/integer.h>
 #include <opl/object/native_function.h>
 #include <opl/object/null.h>
@@ -1023,6 +1025,311 @@ TEST_F(oplObjectTest, gc_handles_a_very_long_chain) {
     opl::object* roots[] = { head };
     vm.heap().collect(roots, 1);
     EXPECT_EQ(vm.heap().count(), 300000u);
+    vm.heap().collect(nullptr, 0);
+    EXPECT_EQ(vm.heap().count(), 0u);
+}
+
+// ---- class and instance ----
+
+namespace {
+    using opl::member_access;
+
+    class oplClassTest : public oplObjectTest {
+    protected:
+        // A function that is a method of cls: the vm does this when it builds a class.
+        opl::function* method_of(opl::class_object* cls, const char* name) {
+            opl::code* body = vm.heap().make<opl::code>(name);
+            opl::function* f = vm.heap().make<opl::function>(body, nullptr, 0);
+            f->set_owner(cls);
+            return f;
+        }
+        opl::class_object* make_class(const char* name, opl::class_object* base = nullptr) {
+            return vm.heap().make<opl::class_object>(name, base);
+        }
+        std::string lookup_error(const opl::class_object* cls, const char* name, const opl::class_object* caller,
+            bool instance_methods = true) {
+            return fails([&] { cls->lookup_method(name, caller, instance_methods); });
+        }
+    };
+}
+
+TEST_F(oplClassTest, a_class_is_a_value_with_a_name_that_cannot_be_called) {
+    opl::class_object* a = make_class("A");
+    EXPECT_EQ(show(a), "class <class A>");
+    EXPECT_STREQ(a->name(), "A");
+    EXPECT_EQ(a->base(), nullptr);
+    EXPECT_TRUE(a->truthy());
+    EXPECT_EQ(a->field_count(), 0u);
+    EXPECT_EQ(fails([&] { a->call(vm, nullptr, 0); }), "class 'A' must be created with 'new'");
+    // The default of an object that has no operators.
+    EXPECT_EQ(bin_error(a, bop::_add, I(1)), "unsupported operand types for +: 'class' and 'integer'");
+    EXPECT_TRUE(a->equals(a));
+    EXPECT_FALSE(a->equals(make_class("A")));
+}
+
+TEST_F(oplClassTest, an_instance_has_a_slot_for_every_field_of_its_class_and_of_its_bases) {
+    opl::class_object* a = make_class("A");
+    a->add_field("x", member_access::_public);
+    opl::class_object* b = make_class("B", a);
+    b->add_field("y", member_access::_public);
+    EXPECT_EQ(a->field_count(), 1u);
+    EXPECT_EQ(b->field_count(), 2u);
+    ASSERT_NE(b->find("x"), nullptr);
+    EXPECT_EQ(b->find("x")->declarer, a);
+    EXPECT_EQ(b->find("y")->declarer, b);
+    EXPECT_EQ(b->find("x")->index, 0u);
+    EXPECT_EQ(b->find("y")->index, 1u);
+    EXPECT_EQ(a->find("y"), nullptr);
+    EXPECT_EQ(b->find("nothing"), nullptr);
+
+    opl::instance* o = vm.heap().make<opl::instance>(b);
+    EXPECT_EQ(show(o), "B <B object>");
+    EXPECT_EQ(o->cls(), b);
+    EXPECT_TRUE(o->truthy());
+    // A field is null until it is assigned, and each instance has its own.
+    EXPECT_EQ(show(o->get_attr(vm, "x")), "null null");
+    o->set_attr(vm, "x", I(5));
+    o->set_attr(vm, "y", S("why"));
+    EXPECT_EQ(show(o->get_attr(vm, "x")), "integer 5");
+    EXPECT_EQ(show(o->get_attr(vm, "y")), "string why");
+    opl::instance* other = vm.heap().make<opl::instance>(b);
+    EXPECT_EQ(show(other->get_attr(vm, "x")), "null null");
+    // An instance of the base class has no y.
+    opl::instance* base_object = vm.heap().make<opl::instance>(a);
+    EXPECT_EQ(fails([&] { base_object->get_attr(vm, "y"); }), "'A' object has no attribute 'y'");
+    EXPECT_EQ(fails([&] { base_object->set_attr(vm, "y", I(1)); }), "'A' object has no attribute 'y'");
+    // Compared by identity, so an instance can be a key.
+    EXPECT_TRUE(o->equals(o));
+    EXPECT_FALSE(o->equals(other));
+    opl::dict* d = D();
+    d->set_index(vm, o, I(1));
+    d->set_index(vm, other, I(2));
+    EXPECT_EQ(d->size(), 2u);
+    EXPECT_EQ(show(d->get_index(vm, o)), "integer 1");
+}
+
+TEST_F(oplClassTest, a_name_that_is_a_member_of_the_class_or_of_a_base_cannot_be_declared_again) {
+    opl::class_object* a = make_class("A");
+    a->add_field("x", member_access::_public);
+    a->add_method("m", member_access::_public, method_of(a, "m"), false);
+    a->add_method("s", member_access::_public, method_of(a, "s"), true);
+    a->add_static_field("n", member_access::_public, I(1));
+    // Twice in one class.
+    EXPECT_EQ(fails([&] { a->add_field("x", member_access::_public); }), "duplicate member 'x' in class 'A'");
+    EXPECT_EQ(fails([&] { a->add_method("x", member_access::_public, method_of(a, "x"), false); }),
+        "duplicate member 'x' in class 'A'");
+    EXPECT_EQ(fails([&] { a->add_static_field("m", member_access::_public, I(1)); }), "duplicate member 'm' in class 'A'");
+    // In a derived class: nothing can replace a field or a static field, and a method only a method of its kind.
+    opl::class_object* b = make_class("B", a);
+    EXPECT_EQ(fails([&] { b->add_field("x", member_access::_public); }),
+        "class 'B' cannot declare 'x', which is already a member of class 'A'");
+    EXPECT_EQ(fails([&] { b->add_static_field("n", member_access::_public, I(1)); }),
+        "class 'B' cannot declare 'n', which is already a member of class 'A'");
+    EXPECT_EQ(fails([&] { b->add_field("m", member_access::_public); }),
+        "class 'B' cannot declare 'm', which is already a member of class 'A'");
+    EXPECT_EQ(fails([&] { b->add_method("x", member_access::_public, method_of(b, "x"), false); }),
+        "class 'B' cannot override 'x' of class 'A' with a method");
+    EXPECT_EQ(fails([&] { b->add_method("m", member_access::_public, method_of(b, "m"), true); }),
+        "class 'B' cannot override 'm' of class 'A' with a static method");
+    EXPECT_EQ(fails([&] { b->add_method("s", member_access::_public, method_of(b, "s"), false); }),
+        "class 'B' cannot override 's' of class 'A' with a method");
+    // A method of the same kind replaces it, and A keeps its own.
+    opl::function* mine = method_of(b, "m");
+    b->add_method("m", member_access::_protected, mine, false);
+    EXPECT_EQ(b->find("m")->fn, mine);
+    EXPECT_EQ(b->find("m")->declarer, b);
+    EXPECT_EQ(b->find("m")->access, member_access::_protected);
+    EXPECT_NE(a->find("m")->fn, mine);
+    // A name that no class uses is free, also in the base class once the derived class exists.
+    b->add_field("fresh", member_access::_public);
+    EXPECT_EQ(b->find("fresh")->index, 1u);
+    a->add_field("late", member_access::_public);
+    EXPECT_EQ(a->find("late")->index, 1u);
+    EXPECT_EQ(b->find("late"), nullptr);        // B copied the table of A when it was made
+}
+
+TEST_F(oplClassTest, access_follows_the_class_that_declares_the_member) {
+    opl::class_object* a = make_class("A");
+    a->add_method("pub", member_access::_public, method_of(a, "pub"), false);
+    a->add_method("prot", member_access::_protected, method_of(a, "prot"), false);
+    a->add_method("priv", member_access::_private, method_of(a, "priv"), false);
+    opl::class_object* b = make_class("B", a);          // a class is complete when it is made: B has the members of A now
+    opl::class_object* c = make_class("C");
+    // Public: everyone, also code that is not in a class.
+    for (const opl::class_object* caller : { static_cast<opl::class_object*>(nullptr), a, b, c }) {
+        EXPECT_EQ(lookup_error(b, "pub", caller), "(no error)");
+    }
+    // Protected: the class and the classes derived from it.
+    EXPECT_EQ(lookup_error(b, "prot", a), "(no error)");
+    EXPECT_EQ(lookup_error(b, "prot", b), "(no error)");
+    EXPECT_EQ(lookup_error(b, "prot", c), "'prot' is a protected member of class 'A'");
+    EXPECT_EQ(lookup_error(b, "prot", nullptr), "'prot' is a protected member of class 'A'");
+    // Private: the class that declares it, and not even a derived class.
+    EXPECT_EQ(lookup_error(b, "priv", a), "(no error)");
+    EXPECT_EQ(lookup_error(b, "priv", b), "'priv' is a private member of class 'A'");
+    EXPECT_EQ(lookup_error(b, "priv", c), "'priv' is a private member of class 'A'");
+    EXPECT_EQ(lookup_error(b, "priv", nullptr), "'priv' is a private member of class 'A'");
+    // The same checks, on their own.
+    const opl::class_object::member* mem = a->find("priv");
+    ASSERT_NE(mem, nullptr);
+    EXPECT_EQ(fails([&] { opl::class_object::check_access(*mem, "priv", a); }), "(no error)");
+    EXPECT_EQ(fails([&] { opl::class_object::check_access(*mem, "priv", b); }), "'priv' is a private member of class 'A'");
+    // An instance outside of any class only reaches the public members.
+    a->add_field("open", member_access::_public);
+    a->add_field("closed", member_access::_private);
+    opl::instance* o = vm.heap().make<opl::instance>(a);
+    o->set_attr(vm, "open", I(1));
+    EXPECT_EQ(show(o->get_attr(vm, "open")), "integer 1");
+    EXPECT_EQ(fails([&] { o->get_attr(vm, "closed"); }), "'closed' is a private member of class 'A'");
+    EXPECT_EQ(fails([&] { o->set_attr(vm, "closed", I(1)); }), "'closed' is a private member of class 'A'");
+}
+
+TEST_F(oplClassTest, looking_up_a_method_tells_what_the_name_is) {
+    opl::class_object* a = make_class("A");
+    opl::function* m = method_of(a, "m");
+    opl::function* s = method_of(a, "s");
+    a->add_method("m", member_access::_public, m, false);
+    a->add_method("s", member_access::_public, s, true);
+    a->add_field("f", member_access::_public);
+    a->add_static_field("n", member_access::_public, I(7));
+    EXPECT_EQ(a->lookup_method("m", nullptr, true), m);
+    EXPECT_EQ(a->lookup_method("s", nullptr, true), s);
+    EXPECT_EQ(a->lookup_method("s", nullptr, false), s);
+    // Through the class itself, there is no instance for a method.
+    EXPECT_EQ(lookup_error(a, "m", nullptr, false),
+        "'m' is a method of the instances of class 'A': call it on an instance");
+    EXPECT_EQ(lookup_error(a, "f", nullptr), "'f' is a field, not a method");
+    EXPECT_EQ(lookup_error(a, "n", nullptr), "'n' is a field, not a method");
+    EXPECT_EQ(lookup_error(a, "zzz", nullptr), "class 'A' has no method 'zzz'");
+    // find_method is the same thing for the call of a method on an object, and is nullptr where there is no class.
+    EXPECT_EQ(a->find_method(vm, "s"), s);
+    EXPECT_EQ(fails([&] { a->find_method(vm, "m"); }), "'m' is a method of the instances of class 'A': call it on an instance");
+    opl::instance* o = vm.heap().make<opl::instance>(a);
+    EXPECT_EQ(o->find_method(vm, "m"), m);
+    EXPECT_EQ(fails([&] { o->find_method(vm, "f"); }), "'f' is a field, not a method");
+    EXPECT_EQ(fails([&] { o->find_method(vm, "zzz"); }), "class 'A' has no method 'zzz'");
+    EXPECT_EQ(I(1)->find_method(vm, "m"), nullptr);
+    EXPECT_EQ(S("x")->find_method(vm, "size"), nullptr);
+}
+
+TEST_F(oplClassTest, the_constructor_is_the_method_init) {
+    opl::class_object* a = make_class("A");
+    EXPECT_EQ(a->constructor(nullptr), nullptr);
+    opl::function* init = method_of(a, "init");
+    a->add_method("init", member_access::_public, init, false);
+    EXPECT_EQ(a->constructor(nullptr), init);
+    opl::class_object* b = make_class("B", a);
+    EXPECT_EQ(b->constructor(nullptr), init);           // inherited
+    opl::function* own = method_of(b, "init");
+    b->add_method("init", member_access::_public, own, false);
+    EXPECT_EQ(b->constructor(nullptr), own);
+    EXPECT_EQ(a->constructor(nullptr), init);
+    // A private init is for the class: new is only allowed in its methods.
+    opl::class_object* p = make_class("P");
+    p->add_method("init", member_access::_private, method_of(p, "init"), false);
+    EXPECT_EQ(fails([&] { p->constructor(nullptr); }), "'init' is a private member of class 'P'");
+    EXPECT_EQ(fails([&] { p->constructor(p); }), "(no error)");
+}
+
+TEST_F(oplClassTest, static_fields_live_in_the_class_that_declares_them) {
+    opl::class_object* a = make_class("A");
+    a->add_static_field("n", member_access::_public, I(1));
+    a->add_static_field("secret", member_access::_private, I(2));
+    a->add_field("f", member_access::_public);
+    a->add_method("m", member_access::_public, method_of(a, "m"), false);
+    opl::class_object* b = make_class("B", a);
+    EXPECT_EQ(show(a->get_attr(vm, "n")), "integer 1");
+    EXPECT_EQ(show(b->get_attr(vm, "n")), "integer 1");
+    // A write through B changes the one value that A declares.
+    b->set_attr(vm, "n", I(5));
+    EXPECT_EQ(show(a->get_attr(vm, "n")), "integer 5");
+    EXPECT_EQ(show(b->get_attr(vm, "n")), "integer 5");
+    // Through an instance too.
+    opl::instance* o = vm.heap().make<opl::instance>(b);
+    EXPECT_EQ(show(o->get_attr(vm, "n")), "integer 5");
+    o->set_attr(vm, "n", I(6));
+    EXPECT_EQ(show(a->get_attr(vm, "n")), "integer 6");
+    // The member of a static field is the way in for the vm.
+    const opl::class_object::member* mem = a->find("n");
+    ASSERT_NE(mem, nullptr);
+    EXPECT_EQ(show(opl::class_object::static_value(*mem)), "integer 6");
+    opl::class_object::set_static_value(*mem, I(9));
+    EXPECT_EQ(show(a->get_attr(vm, "n")), "integer 9");
+    // Access is checked.
+    EXPECT_EQ(fails([&] { a->get_attr(vm, "secret"); }), "'secret' is a private member of class 'A'");
+    EXPECT_EQ(fails([&] { a->set_attr(vm, "secret", I(1)); }), "'secret' is a private member of class 'A'");
+    // What cannot be read or assigned through the class.
+    EXPECT_EQ(fails([&] { a->get_attr(vm, "f"); }), "'f' is a field of the instances of class 'A': read it on an instance");
+    EXPECT_EQ(fails([&] { a->set_attr(vm, "f", I(1)); }), "'f' is a field of the instances of class 'A': assign it on an instance");
+    EXPECT_EQ(fails([&] { a->get_attr(vm, "m"); }), "'m' is a method: call it with parentheses");
+    EXPECT_EQ(fails([&] { a->set_attr(vm, "m", I(1)); }), "'m' is a method and cannot be assigned");
+    EXPECT_EQ(fails([&] { a->get_attr(vm, "zzz"); }), "class 'A' has no attribute 'zzz'");
+    EXPECT_EQ(fails([&] { a->set_attr(vm, "zzz", I(1)); }), "class 'A' has no attribute 'zzz'");
+    EXPECT_EQ(fails([&] { o->get_attr(vm, "m"); }), "'m' is a method: call it with parentheses");
+}
+
+TEST_F(oplClassTest, a_function_remembers_the_class_it_was_written_in) {
+    opl::class_object* a = make_class("A");
+    opl::code* body = vm.heap().make<opl::code>("f");
+    opl::function* f = vm.heap().make<opl::function>(body, nullptr, 0);
+    EXPECT_EQ(f->owner(), nullptr);
+    f->set_owner(a);
+    EXPECT_EQ(f->owner(), a);
+    EXPECT_EQ(vm.running_class(), nullptr);         // nothing runs
+}
+
+TEST_F(oplClassTest, the_collector_follows_a_class_its_methods_and_its_instances) {
+    opl::object* roots[1];
+    {
+        opl::class_object* a = make_class("A");
+        a->add_static_field("n", member_access::_public, S("static"));
+        a->add_field("x", member_access::_public);
+        a->add_method("m", member_access::_public, method_of(a, "m"), false);
+        opl::class_object* b = make_class("B", a);
+        b->add_method("m", member_access::_public, method_of(b, "m"), false);
+        opl::instance* o = vm.heap().make<opl::instance>(b);
+        o->set_attr(vm, "x", S("held by a field"));
+        roots[0] = o;
+    }
+    const size_t before = vm.heap().count();
+    vm.heap().collect(roots, 1);
+    // The instance holds the class, the class its base, the methods and the static value, and a method its class.
+    EXPECT_EQ(vm.heap().count(), before);
+    opl::instance* o = dynamic_cast<opl::instance*>(roots[0]);
+    ASSERT_NE(o, nullptr);
+    EXPECT_EQ(show(o->get_attr(vm, "x")), "string held by a field");
+    EXPECT_EQ(show(o->cls()->base()->get_attr(vm, "n")), "string static");
+    // Without a root all of it goes, though the methods and their classes refer to each other.
+    vm.heap().collect(nullptr, 0);
+    EXPECT_EQ(vm.heap().count(), 0u);
+}
+
+TEST_F(oplClassTest, a_class_that_only_a_method_refers_to_stays_alive_with_the_method) {
+    opl::function* kept = nullptr;
+    {
+        opl::class_object* a = make_class("A");
+        a->add_static_field("n", member_access::_public, S("s"));
+        kept = method_of(a, "m");
+        // The class does not know the function, only the function knows its class.
+    }
+    opl::object* roots[] = { kept };
+    vm.heap().collect(roots, 1);
+    ASSERT_NE(kept->owner(), nullptr);
+    EXPECT_EQ(show(kept->owner()->get_attr(vm, "n")), "string s");
+    vm.heap().collect(nullptr, 0);
+    EXPECT_EQ(vm.heap().count(), 0u);
+}
+
+TEST_F(oplClassTest, instances_that_refer_to_each_other_are_freed_together) {
+    opl::class_object* a = make_class("A");
+    a->add_field("other", member_access::_public);
+    opl::instance* x = vm.heap().make<opl::instance>(a);
+    opl::instance* y = vm.heap().make<opl::instance>(a);
+    x->set_attr(vm, "other", y);
+    y->set_attr(vm, "other", x);
+    opl::object* roots[] = { x };
+    vm.heap().collect(roots, 1);
+    EXPECT_EQ(vm.heap().count(), 3u);               // the class and the two instances
     vm.heap().collect(nullptr, 0);
     EXPECT_EQ(vm.heap().count(), 0u);
 }

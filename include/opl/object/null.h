@@ -11,11 +11,12 @@
 namespace opl {
     /**
      * @brief The result of a function that returns without a value, either by a
-     *        bare return or by reaching its end.
+     *        bare return or by reaching its end. The literal null is the same
+     *        value.
      *
-     * The language has no literal for it. There is exactly one instance, shared
-     * by the whole program. It is static and outside the collector, so it is
-     * never freed. Always false in a condition.
+     * There is exactly one instance, shared by the whole program. It is static
+     * and outside the collector, so it is never freed. Always false in a
+     * condition.
      */
     class OPL_EXPORT null final : public object {
     public:

@@ -121,6 +121,8 @@ namespace opl {
         size_t group_depth = 0;             // number of (, [ and { we are inside of
         size_t loop_depth = 0;              // number of loops we are inside of, in this function
         bool in_function = false;           // whether we are inside a function body
+        bool this_ok = false;               // whether 'this' is allowed: in a method, or a function inside one
+        bool super_ok = false;              // whether 'super' is allowed: the same, in a class with a base
         size_t nesting = 0;                 // current recursion depth, see MAX_NESTING
     public:
         std::vector<_node> nodes;           // the tree; the root has id 0
@@ -138,6 +140,8 @@ namespace opl {
             group_depth = 0;
             loop_depth = 0;
             in_function = false;
+            this_ok = false;
+            super_ok = false;
             nesting = 0;
             if (lex.token_count() == 0) {
                 error = "The lexer has not been scanned";
@@ -157,7 +161,7 @@ namespace opl {
                 parse_block();
                 // A block also stops at end and else, which nobody owns here.
                 if (at(tt::_end)) {
-                    fail("'end' without a matching 'if', 'while' or 'function'");
+                    fail("'end' without a matching 'if', 'while', 'function' or 'class'");
                 }
                 if (at(tt::_else)) {
                     fail("'else' without a matching 'if'");
@@ -289,10 +293,19 @@ namespace opl {
                 return parse_while();
             case tt::_function:
                 return parse_function();
+            case tt::_class:
+                return parse_class();
             case tt::_return:
                 return parse_return();
             case tt::_r_brace:
                 fail("Unmatched '}'");
+            case tt::_public:
+            case tt::_protected:
+            case tt::_private:
+            case tt::_static:
+                fail("Access specifiers and 'static' can only be used in a class body");
+            case tt::_extends:
+                fail("'extends' can only be used in a class header");
             case tt::_break:
                 if (loop_depth == 0) {
                     fail("'break' outside of a loop");
@@ -381,6 +394,93 @@ namespace opl {
             expect_end(keyword, "Expected 'end' to close 'function'");
             return n;
         }
+        // class NAME [extends expr] member... end
+        size_t parse_class() {
+            size_t keyword = advance();
+            size_t n = make(nt::_class, expect(tt::_identifier, "Expected a class name"));
+            bool has_base = false;
+            if (at(tt::_extends) && !peek().newline_before) {
+                size_t extends = advance();
+                if (peek().newline_before) {
+                    fail("Expected a base class on the same line as 'extends'");
+                }
+                add(n, make(nt::_extends, extends, { parse_expr() }));
+                has_base = true;
+            }
+            while (!at(tt::_end) && !at(tt::_else) && !at(tt::_eof)) {
+                if (!peek().newline_before) {
+                    fail("Expected a new line before the member");
+                }
+                add(n, parse_member(has_base));
+            }
+            expect_end(keyword, "Expected 'end' to close 'class'");
+            return n;
+        }
+        // One line of a class body.
+        size_t parse_member(bool has_base) {
+            switch (peek().type) {
+            case tt::_public:
+            case tt::_protected:
+            case tt::_private: {
+                size_t specifier = advance();
+                expect(tt::_colon, "Expected ':' after the access specifier");
+                return make(nt::_access, specifier);
+            }
+            case tt::_static: {
+                size_t keyword = advance();
+                size_t member = 0;
+                if (at(tt::_function) && !peek().newline_before) {
+                    member = parse_method(true, has_base);
+                } else if (at(tt::_identifier) && !peek().newline_before) {
+                    member = parse_field(true);
+                } else {
+                    fail("Expected 'function' or a field name after 'static'");
+                }
+                return make(nt::_static, keyword, { member });
+            }
+            case tt::_function:
+                return parse_method(false, has_base);
+            case tt::_identifier:
+                return parse_field(false);
+            default:
+                fail("Expected a member of the class: 'function', a field name or an access specifier");
+            }
+        }
+        // A method is a function whose body may use this, unless it is static.
+        // A function defined inside it may use them too, so nothing is changed
+        // by parse_function() itself.
+        size_t parse_method(bool is_static, bool has_base) {
+            const bool outer_this = this_ok;
+            const bool outer_super = super_ok;
+            this_ok = !is_static;
+            super_ok = !is_static && has_base;
+            size_t n = parse_function();
+            this_ok = outer_this;
+            super_ok = outer_super;
+            return n;
+        }
+        // A field: NAME, or for a static field NAME [= expr].
+        size_t parse_field(bool is_static) {
+            size_t n = make(nt::_field, advance());
+            if (at(tt::_assign) && !peek().newline_before) {
+                if (!is_static) {
+                    fail("An instance field cannot have an initial value; assign it in a method");
+                }
+                advance();
+                if (peek().newline_before) {
+                    fail("Expected a value after '='");
+                }
+                // The value is worked out when the class is made, outside of any method.
+                const bool outer_this = this_ok;
+                const bool outer_super = super_ok;
+                this_ok = false;
+                super_ok = false;
+                add(n, parse_expr());
+                this_ok = outer_this;
+                super_ok = outer_super;
+            }
+            return n;
+        }
         size_t parse_return() {
             if (!in_function) {
                 fail("'return' outside of a function");
@@ -399,7 +499,8 @@ namespace opl {
                 // Any other expression would do nothing, and is likely a mistake,
                 // such as "- b" meant to continue the previous line. If more
                 // follows on this line, parse_block() has a more specific error.
-                if (nodes[lhs].type != nt::_call && at_statement_end()) {
+                const nt kind = nodes[lhs].type;
+                if (kind != nt::_call && kind != nt::_new && kind != nt::_super_call && at_statement_end()) {
                     fail_at("Only a function call can be used as a statement", first);
                 }
                 return make(nt::_expr_stmt, first, { lhs });
@@ -452,21 +553,9 @@ namespace opl {
                 }
                 if (at(tt::_l_paren)) {
                     expr = make(nt::_call, advance(), { expr });
-                    group_depth++;
-                    if (!at(tt::_r_paren)) {
-                        do {
-                            add(expr, parse_expr());
-                        } while (match(tt::_comma));
-                    }
-                    // Leave the group first: whatever follows ) is outside of it.
-                    group_depth--;
-                    expect(tt::_r_paren, "Expected ')' to close the argument list");
+                    parse_arguments(expr);
                 } else if (at(tt::_l_backet)) {
-                    expr = make(nt::_index, advance(), { expr });
-                    group_depth++;
-                    add(expr, parse_expr());
-                    group_depth--;
-                    expect(tt::_r_backet, "Expected ']' to close the subscript");
+                    expr = parse_subscript(expr);
                 } else if (match(tt::_dot)) {
                     size_t member = expect(tt::_identifier, "Expected a member name after '.'");
                     expr = make(nt::_member, member, { expr });
@@ -475,13 +564,87 @@ namespace opl {
                 }
             }
         }
+        // The arguments of a call, after its ( : expr, expr... ) added to node.
+        void parse_arguments(size_t node) {
+            group_depth++;
+            if (!at(tt::_r_paren)) {
+                do {
+                    add(node, parse_expr());
+                } while (match(tt::_comma));
+            }
+            // Leave the group first: whatever follows ) is outside of it.
+            group_depth--;
+            expect(tt::_r_paren, "Expected ')' to close the argument list");
+        }
+        // [expr] applied to object, at the [ .
+        size_t parse_subscript(size_t object) {
+            size_t n = make(nt::_index, advance(), { object });
+            group_depth++;
+            add(n, parse_expr());
+            group_depth--;
+            expect(tt::_r_backet, "Expected ']' to close the subscript");
+            return n;
+        }
+        // new CLASS(arguments). The class is a primary expression followed by
+        // member accesses and subscripts, but no call: the first ( belongs to new.
+        size_t parse_new() {
+            nesting_guard guard(*this);
+            size_t keyword = advance();
+            if (!same_line() || at(tt::_eof)) {
+                fail("Expected a class after 'new'");
+            }
+            size_t cls = parse_primary();
+            while (same_line()) {
+                if (match(tt::_dot)) {
+                    size_t member = expect(tt::_identifier, "Expected a member name after '.'");
+                    cls = make(nt::_member, member, { cls });
+                } else if (at(tt::_l_backet)) {
+                    cls = parse_subscript(cls);
+                } else {
+                    break;
+                }
+            }
+            if (!at(tt::_l_paren) || !same_line()) {
+                fail("Expected '(' after the class in 'new'");
+            }
+            size_t n = make(nt::_new, keyword, { cls });
+            advance();
+            parse_arguments(n);
+            return n;
+        }
+        // super.NAME(arguments): a call of a method of the base class on this.
+        size_t parse_super() {
+            if (!super_ok) {
+                fail("'super' can only be used inside a method of a class that has a base class");
+            }
+            advance();
+            expect(tt::_dot, "Expected '.' after 'super'");
+            size_t name = expect(tt::_identifier, "Expected a method name after 'super.'");
+            if (!at(tt::_l_paren) || !same_line()) {
+                fail("A method reached through 'super' must be called");
+            }
+            size_t n = make(nt::_super_call, name);
+            advance();
+            parse_arguments(n);
+            return n;
+        }
         size_t parse_primary() {
             switch (peek().type) {
             case tt::_number:
             case tt::_string:
             case tt::_t_flag:
             case tt::_f_flag:
+            case tt::_null:
                 return make(nt::_literal, advance());
+            case tt::_this:
+                if (!this_ok) {
+                    fail("'this' can only be used inside a method");
+                }
+                return make(nt::_this, advance());
+            case tt::_super:
+                return parse_super();
+            case tt::_new:
+                return parse_new();
             case tt::_identifier:
                 return make(nt::_name, advance());
             case tt::_l_paren: {

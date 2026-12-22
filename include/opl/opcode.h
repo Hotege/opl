@@ -58,6 +58,8 @@ namespace opl {
         _load_free,         // u16 index          -> value     the value of the function's cell
         _load_global,       // u16 name           -> value     runtime error if there is no such global
         _store_global,      // u16 name           value ->
+        _load_this,         //                    -> value     the object a method was called on,
+                            //                                 from the callee slot of the frame
 
         // ---- Operators ----
         _unary,             // u8 unary_op        x -> -x or ~x
@@ -82,7 +84,10 @@ namespace opl {
         // ---- Calls ----
         _call,              // u8 argc            callee a1 ... an -> result
         _call_method,       // u16 name, u8 argc  obj a1 ... an -> result
+        _call_super,        // u16 name, u8 argc  this a1 ... an -> result   a method of the base class
+        _new,               // u8 argc            class a1 ... an -> object  makes it, runs init
         _make_function,     // see below          -> function
+        _build_class,       // see below          [base] v1 ... vk -> class
         _return,            //                    value ->         leaves the current frame
 
         // ---- Jumps. The target is an absolute byte offset in the same code. ----
@@ -110,6 +115,23 @@ namespace opl {
      * it, and the cells it captures are listed in the order of its free
      * variables: entry i is what the body reads with _load_free i. The index
      * is a slot number for _boxed and a free variable number for _free.
+     */
+
+    /*
+     * _build_class  u16 name, u8 has_base, u16 n, then n times { u8 flags, u16 name }
+     *
+     * The first name is the name of the class and the others are those of its
+     * members, in source order. The operands on the stack are the base class,
+     * when has_base is not 0, and then one value for each member that has one:
+     * the function of a method or a static method, and the first value of a
+     * static field. A field has none. flags is the member_kind of the member
+     * (see object/class_object.h) in the two low bits and its member_access
+     * shifted left by 2 above them. The vm makes the class and gives it each
+     * function as a method that belongs to it.
+     *
+     * _new does not look at the arguments: it replaces the class by the new
+     * object, which is this for init, and runs init as a frame whose result is
+     * that object. A class without init takes no arguments.
      */
 
     /** @brief The name of an opcode in capitals, e.g. "LOAD_CONST". */

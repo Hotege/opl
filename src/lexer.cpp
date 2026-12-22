@@ -81,6 +81,7 @@ namespace opl {
         KEYWORDS = {
             { "true",     ltt::_t_flag },
             { "false",    ltt::_f_flag },
+            { "null",     ltt::_null },
 
             { "if",       ltt::_if },
             { "else",     ltt::_else },
@@ -90,6 +91,15 @@ namespace opl {
             { "function", ltt::_function },
             { "return",   ltt::_return },
             { "end",      ltt::_end },
+            { "class",    ltt::_class },
+            { "extends",  ltt::_extends },
+            { "new",      ltt::_new },
+            { "this",     ltt::_this },
+            { "super",    ltt::_super },
+            { "static",   ltt::_static },
+            { "public",   ltt::_public },
+            { "protected", ltt::_protected },
+            { "private",  ltt::_private },
         };
         // Skips a single-line comment: from # up to, but not including, the
         // line break. Produces no token.

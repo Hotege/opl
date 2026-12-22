@@ -73,6 +73,23 @@ namespace opl {
      *     name that is not one, because it would create a variable out of
      *     nothing.
      *
+     * Classes. A class statement assigns the class to its name, like a function
+     * statement does (a global at the top of the program, otherwise a variable
+     * of the block). In it:
+     *   - The base class and the first value of a static field are worked out
+     *     where the class statement is, before its name is assigned, so they
+     *     cannot use the class itself. The methods can, since they run later,
+     *     and a function in a function can make instances of its own class.
+     *   - A method that is not static has a variable this, after its
+     *     parameters. It is set from the receiver when the method starts and
+     *     is captured like any other variable by the functions inside the
+     *     method, which is how they keep the object and the access rights.
+     *   - super.name(...) is a call of the method name of the base class of
+     *     the class in which the code was written (not of the object).
+     *   - Member names are not variables. A name used twice in one class is an
+     *     error, and so is an init that is a field or static.
+     *   - A member without an access specifier before it is private, as in C++.
+     *
      * Other things the compiler decides:
      *   - Integer literals that do not fit in 64 bits wrap around, as integer
      *     arithmetic does. A literal with a decimal point or an exponent is a
@@ -81,7 +98,9 @@ namespace opl {
      *     digits). Anything else is an error.
      *   - && and || give a boolean, and so do &&= and ||=.
      *   - x.name without parentheses is compiled as a member access, which the
-     *     vm reports as a runtime error for every type there is today.
+     *     vm reports as a runtime error for every type except instances (a
+     *     field) and classes (a static field).
+     *   - null is a literal of its own (LOAD_NULL).
      *   - Other errors: a parameter name used twice, and more constants, names,
      *     variables, arguments or captured variables than an instruction can
      *     address.
