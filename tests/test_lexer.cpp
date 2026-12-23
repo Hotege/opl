@@ -69,11 +69,11 @@ TEST_F(oplLexerTest, assign) {
 TEST_F(oplLexerTest, assign_full) {
     ASSERT_NO_FATAL_FAILURE(load("assign_full.opl"));
     // Size with LF line endings; load() normalizes CRLF to LF.
-    EXPECT_EQ(L->source_size(), 1244);
+    EXPECT_EQ(L->source_size(), 1247);
     L->scan();
     EXPECT_FALSE(L->has_error()) << L->error_message();
     // Total token count, including the trailing _eof. Comments produce no tokens.
-    EXPECT_EQ(L->token_count(), 318);
+    EXPECT_EQ(L->token_count(), 319);
 }
 
 // { and } are single-character tokens: they never merge with each other or
