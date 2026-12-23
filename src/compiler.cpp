@@ -147,6 +147,8 @@ namespace opl {
             bool declares = false;      // a store that makes the variable
         };
 
+        std::string decode_string(const lexer& lex, const lexer::token& t);
+
         // ---- Pass 1: scopes ----
         class scoper {
         public:
@@ -154,8 +156,10 @@ namespace opl {
             std::vector<function_info> funcs;       // [0] is the program
             std::vector<binding> bindings;          // by node id
             std::vector<size_t> func_of_node;       // by id of a _function node
+            std::map<size_t, code*> modules;        // by id of a _require node
         public:
-            explicit scoper(const source& _s) : s(_s) {
+            scoper(const source& _s, compiler::require_handler _require, void* _user)
+                : s(_s), require(_require), require_user(_user) {
             }
             void run() {
                 bindings.assign(s.par.node_count(), binding());
@@ -168,7 +172,39 @@ namespace opl {
             }
         private:
             const source& s;
+            compiler::require_handler require;
+            void* require_user;
             size_t cur = 0;                         // the function being analyzed
+
+            // The globals of a required file become visible here. The parser
+            // only allows require in the outermost block of the program.
+            void analyze_require(size_t id) {
+                const size_t literal = s.child_of(id, 0);
+                const std::string path = decode_string(s.lex, s.token_at(s.node_of(literal).token));
+                const size_t pos = s.pos_of(literal);
+                if (path.empty() || path.find('\0') != std::string::npos) {
+                    fail("Invalid file path in 'require'", pos);
+                }
+                if (!require) {
+                    fail("'require' is not available: no handler was set", pos);
+                }
+                compiler::required_file file{};
+                if (!require(path.c_str(), require_user, file) || !file.body) {
+                    fail("Cannot require '" + path + "'", pos);
+                }
+                modules[id] = file.body;
+                for (size_t i = 0; i < file.global_count; ++i) {
+                    const std::string name = file.globals[i];
+                    if (find_visible(0, name) != NONE) {
+                        continue;
+                    }
+                    variable var;
+                    var.name = name;
+                    var.global = true;
+                    vars.push_back(var);
+                    funcs[0].scopes[0][name] = vars.size() - 1;
+                }
+            }
 
             // The variable that a name means in function f, looking only at f.
             size_t find_visible(size_t f, const std::string& name) const {
@@ -294,6 +330,9 @@ namespace opl {
                     break;
                 case nt::_class:
                     analyze_class(id);
+                    break;
+                case nt::_require:
+                    analyze_require(id);
                     break;
                 case nt::_return:
                     if (n.child_count > 0) {
@@ -572,16 +611,18 @@ namespace opl {
         // ---- Pass 2: instructions ----
         class generator {
         public:
-            generator(vm& _m, const source& _s, const scoper& _sc) : m(_m), s(_s), sc(_sc) {
+            generator(vm& _m, const source& _s, const scoper& _sc, const std::string& _file)
+                : m(_m), s(_s), sc(_sc), file(_file) {
             }
             // Compiles the program and returns its code.
             code* run() {
-                return generate("<main>", 0, NONE, s.par.root());
+                return generate(file.empty() ? "<main>" : "<module>", 0, NONE, s.par.root());
             }
         private:
             vm& m;
             const source& s;
             const scoper& sc;
+            const std::string& file;                // of a required file, else empty
 
             struct loop {
                 size_t top;                     // where continue goes
@@ -728,6 +769,7 @@ namespace opl {
             // Makes the code of the program (params == NONE) or of a function.
             code* generate(const std::string& name, size_t func, size_t params, size_t body) {
                 code* c = m.heap().make<code>(name.c_str());
+                c->set_file(file.c_str());
                 frame f;
                 f.out = c;
                 f.func = func;
@@ -903,6 +945,11 @@ namespace opl {
                     break;
                 case nt::_class:
                     gen_class(id);
+                    break;
+                case nt::_require:
+                    mark(id);
+                    emit_u16(opcode::_require, add_constant(sc.modules.at(id), pos), pos);
+                    emit(opcode::_pop, pos);
                     break;
                 case nt::_break:
                     fr->loops.back().breaks.push_back(emit_jump(opcode::_jump, pos));
@@ -1268,6 +1315,10 @@ namespace opl {
         std::string error;              // error message; empty means no error
         size_t error_pos = 0;           // byte offset of the error
         code* program = nullptr;
+        compiler::require_handler require = nullptr;
+        void* require_user = nullptr;
+        std::string file;               // the name of a required file, else empty
+        std::vector<std::string> globals;
     public:
         _compiler(vm& _vm, const lexer& _lex, const parser& _par)
             : machine(_vm), lex(_lex), par(_par) {
@@ -1276,16 +1327,22 @@ namespace opl {
             error.clear();
             error_pos = 0;
             program = nullptr;
+            globals.clear();
             if (par.node_count() == 0) {
                 error = "The parser has not parsed a program";
                 return false;
             }
             try {
                 const source src(lex, par);
-                scoper scopes(src);
+                scoper scopes(src, require, require_user);
                 scopes.run();
-                generator gen(machine, src, scopes);
+                generator gen(machine, src, scopes, file);
                 program = gen.run();
+                for (const variable& var : scopes.vars) {
+                    if (var.global) {
+                        globals.push_back(var.name);
+                    }
+                }
             } catch (const compile_error& e) {
                 error = e.message;
                 error_pos = e.pos;
@@ -1301,6 +1358,19 @@ namespace opl {
     }
     compiler::~compiler() {
         delete impl;
+    }
+    void compiler::set_require_handler(require_handler handler, void* user) {
+        impl->require = handler;
+        impl->require_user = user;
+    }
+    void compiler::set_module_file(const char* name) {
+        impl->file = name ? name : "";
+    }
+    size_t compiler::global_count() const {
+        return impl->globals.size();
+    }
+    const char* compiler::global_name(size_t index) const {
+        return index < impl->globals.size() ? impl->globals[index].c_str() : nullptr;
     }
     bool compiler::compile() {
         return impl->run();

@@ -60,6 +60,7 @@ namespace opl {
             { "MAKE_FUNCTION",          0, +1 },
             { "BUILD_CLASS",            0, DYNAMIC },
             { "RETURN",                 1, -1 },
+            { "REQUIRE",                3, +1 },
 
             { "JUMP",                   5,  0 },
             { "JUMP_IF_FALSE",          5, -1 },

@@ -16,6 +16,7 @@ namespace opl {
     class _code {
     public:
         std::string name;
+        std::string file;
         std::vector<uint8_t> bytes;
         std::vector<object*> constants;
         std::vector<std::string> names;
@@ -35,6 +36,12 @@ namespace opl {
     }
     const char* code::name() const {
         return impl->name.c_str();
+    }
+    void code::set_file(const char* file) {
+        impl->file = file ? file : "";
+    }
+    const char* code::file() const {
+        return impl->file.c_str();
     }
     size_t code::emit(uint8_t byte) {
         impl->bytes.push_back(byte);

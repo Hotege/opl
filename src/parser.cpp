@@ -124,6 +124,7 @@ namespace opl {
         bool this_ok = false;               // whether 'this' is allowed: in a method, or a function inside one
         bool super_ok = false;              // whether 'super' is allowed: the same, in a class with a base
         size_t nesting = 0;                 // current recursion depth, see MAX_NESTING
+        size_t block_depth = 0;             // number of blocks we are inside of; 1 is the outermost
     public:
         std::vector<_node> nodes;           // the tree; the root has id 0
         std::string error;                  // error message; empty means no error
@@ -143,6 +144,7 @@ namespace opl {
             this_ok = false;
             super_ok = false;
             nesting = 0;
+            block_depth = 0;
             if (lex.token_count() == 0) {
                 error = "The lexer has not been scanned";
                 return false;
@@ -252,6 +254,7 @@ namespace opl {
         size_t parse_block() {
             nesting_guard guard(*this);
             size_t block = make(nt::_block, cur);
+            block_depth++;
             bool returned = false;  // whether the previous statement was a return
             while (!at(tt::_end) && !at(tt::_else) && !at(tt::_eof)) {
                 if (!peek().newline_before) {
@@ -283,6 +286,7 @@ namespace opl {
                 returned = nodes[statement].type == nt::_return;
                 add(block, statement);
             }
+            block_depth--;
             return block;
         }
         size_t parse_statement() {
@@ -297,6 +301,8 @@ namespace opl {
                 return parse_class();
             case tt::_return:
                 return parse_return();
+            case tt::_require:
+                return parse_require();
             case tt::_r_brace:
                 fail("Unmatched '}'");
             case tt::_public:
@@ -480,6 +486,19 @@ namespace opl {
                 super_ok = outer_super;
             }
             return n;
+        }
+        // require "path". The path is a literal and the statement is not allowed
+        // in a block, so the files that a program needs are known before it runs.
+        size_t parse_require() {
+            if (block_depth != 1) {
+                fail("'require' can only be used at the top level of a file");
+            }
+            size_t keyword = advance();
+            if (!at(tt::_string) || peek().newline_before) {
+                fail("Expected a string with a file path after 'require'");
+            }
+            size_t path = make(nt::_literal, advance());
+            return make(nt::_require, keyword, { path });
         }
         size_t parse_return() {
             if (!in_function) {

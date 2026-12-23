@@ -18,6 +18,8 @@ namespace opl {
      *   program   = block EOF
      *   block     = { statement }                 // one statement per line
      *   statement = if | while | function | class
+     *             | "require" STRING                    // only in the outermost block; the
+     *                                             // string is on the same line
      *             | "break" | "continue"          // only inside a loop
      *             | "return" [ expr ]             // only inside a function, and only as
      *                                             // the last statement of a block;
@@ -128,6 +130,9 @@ namespace opl {
             _this,      // this        | (none)
             _new,       // new         | class expression, argument...
             _super_call, // method name | argument...   (super.name(arguments))
+
+            // ---- Statements, continued ----
+            _require,   // require     | string literal (the path)
         };
         /** @brief A node of the syntax tree. Children are read with get_child(). */
         struct node {

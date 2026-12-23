@@ -60,6 +60,12 @@ namespace opl {
             case opcode::_load_free:
             case opcode::_build_dict:
                 return std::to_string(read_u16(ins + 1));
+            case opcode::_require: {
+                object* value = nullptr;
+                c->get_constant(value, read_u16(ins + 1));
+                const code* body = dynamic_cast<const code*>(value);
+                return body ? body->file() : "?";
+            }
             case opcode::_load_global:
             case opcode::_store_global:
             case opcode::_get_attr:
@@ -141,10 +147,13 @@ namespace opl {
                 out += "\n";
             }
             // The functions defined in this one, in the order of the constants.
+            // A required file is left out: it is not a part of this code, and
+            // the same one can be required from many places.
             for (size_t i = 0; i < c->constant_count(); ++i) {
                 object* value = nullptr;
                 c->get_constant(value, i);
-                if (code* body = dynamic_cast<code*>(value)) {
+                code* body = dynamic_cast<code*>(value);
+                if (body && std::string(body->name()) != "<module>") {
                     out += "\n";
                     dump(m, body, out);
                 }

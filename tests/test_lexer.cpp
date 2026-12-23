@@ -241,3 +241,10 @@ TEST_F(oplLexerTest, the_class_sample) {
         EXPECT_TRUE(seen[k]) << "keyword " << k << " is not used by codes/class.opl";
     }
 }
+
+TEST(oplLexerKeywordTest, require_is_a_keyword) {
+    using tt = opl::lexer::token_type;
+    const std::vector<tt> statement = { tt::_require, tt::_string };
+    EXPECT_EQ(types_of("require \"a.opl\""), statement);
+    EXPECT_EQ(types_of("required _require Require requires"), std::vector<tt>(4, tt::_identifier));
+}

@@ -155,6 +155,13 @@ namespace {
                 }
                 break;
             }
+            case opcode::_require: {
+                opl::object* k = nullptr;
+                if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::code*>(k)) {
+                    return who + "REQUIRE without code at instruction " + std::to_string(i);
+                }
+                break;
+            }
             default:
                 break;
             }
@@ -1039,6 +1046,37 @@ TEST_F(oplCompilerTest, the_disassembly_lists_the_main_code_and_then_each_functi
     EXPECT_LT(f_at, g_at);      // g is in f, so it follows f at once
     EXPECT_LT(g_at, h_at);
     EXPECT_EQ(text.find("== <main> (params 0, locals 0, stack 1) ==\n  0  MAKE_FUNCTION f []\n"), 0u);
+}
+
+TEST_F(oplCompilerTest, require_without_a_handler_is_an_error) {
+    EXPECT_EQ(compile("require \"a.opl\""), nullptr);
+    EXPECT_EQ(error, "'require' is not available: no handler was set @8");
+}
+
+TEST_F(oplCompilerTest, require_runs_the_code_that_the_handler_gives) {
+    static const char* const names[] = { "n" };
+    opl::code* library = compile("n = 1");
+    ASSERT_NE(library, nullptr);
+    opl::lexer lex("require \"a.opl\"\nn += 1");
+    lex.scan();
+    opl::parser par(lex);
+    ASSERT_TRUE(par.parse());
+    opl::compiler comp(vm, lex, par);
+    comp.set_require_handler([](const char* path, void* user, opl::compiler::required_file& out) {
+        EXPECT_STREQ(path, "a.opl");
+        out = { static_cast<opl::code*>(user), names, 1 };
+        return true;
+    }, library);
+    ASSERT_TRUE(comp.compile()) << comp.error_message();
+    EXPECT_EQ(verify(comp.result()), "");
+    ASSERT_EQ(comp.global_count(), 1u);
+    EXPECT_STREQ(comp.global_name(0), "n");
+    EXPECT_EQ(comp.global_name(1), nullptr);
+    const uint8_t* bytes = comp.result()->bytes();
+    EXPECT_EQ(static_cast<opcode>(bytes[0]), opcode::_require);
+    EXPECT_EQ(opl::instruction_size(bytes), 3u);
+    EXPECT_EQ(opl::stack_effect(bytes), 1);
+    EXPECT_STREQ(opl::opcode_name(opcode::_require), "REQUIRE");
 }
 
 TEST_F(oplCompilerTest, the_disassembly_of_every_sample_program_is_well_formed) {

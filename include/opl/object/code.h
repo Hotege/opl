@@ -40,6 +40,12 @@ namespace opl {
 
         const char* name() const;
 
+        // ---- Source file ----
+        /** @brief Names the required file that the code was compiled from. Copied. */
+        void set_file(const char* file);
+        /** @brief The name of the file, or an empty string for the code of the program itself. */
+        const char* file() const;
+
         // ---- Instruction bytes ----
         /** @brief Appends a byte and returns its offset. */
         size_t emit(uint8_t byte);

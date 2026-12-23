@@ -1,0 +1,9 @@
+# Files: require runs another file once. All files share the global variables.
+# The path is relative to the directory of the file that has the statement.
+require "lib/shapes.opl"
+require "lib/math.opl"      # already run for shapes.opl: does nothing here
+
+r = new Rect(3, 4)
+print(r.area(), square(5))
+calls += 1
+print(calls)

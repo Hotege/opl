@@ -89,6 +89,8 @@ namespace opl {
         _make_function,     // see below          -> function
         _build_class,       // see below          [base] v1 ... vk -> class
         _return,            //                    value ->         leaves the current frame
+        _require,           // u16 code           -> value     runs the code of a required file,
+                            //                                 once in a run; null after that
 
         // ---- Jumps. The target is an absolute byte offset in the same code. ----
         _jump,              // u32 target

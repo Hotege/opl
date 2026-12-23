@@ -39,6 +39,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace opl {
@@ -91,6 +92,7 @@ namespace opl {
         std::unique_ptr<object*[]> stack;       // not initialized: see ensure_stack()
         size_t sp = 0;                          // the next free slot
         std::vector<frame> frames;
+        std::unordered_set<const code*> required;   // the files that this run has started
         vm::output_callback out = nullptr;
         void* out_user = nullptr;
         std::string error;
@@ -157,6 +159,9 @@ namespace opl {
             std::string text = std::string("  at ") + f.body->name();
             if (line != 0) {
                 text += ", line " + std::to_string(line);
+            }
+            if (f.body->file()[0] != '\0') {
+                text += std::string(" in ") + f.body->file();
             }
             trace.push_back(text);
         }
@@ -514,6 +519,23 @@ namespace opl {
                         break;
                     }
 
+                    // ---- Required files ----
+                    case opcode::_require: {
+                        object* c = nullptr;
+                        f->body->get_constant(c, read_u16(ip));
+                        ip += 2;
+                        code* body = static_cast<code*>(c);
+                        stack[sp++] = null::get();      // where the callee would be
+                        if (required.insert(body).second) {
+                            maybe_collect();
+                            f->ip = ip;
+                            enter(body, nullptr, 0);    // its return replaces the null
+                            f = &frames.back();
+                            ip = f->ip;
+                        }
+                        break;
+                    }
+
                     // ---- Jumps ----
                     case opcode::_jump: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
@@ -601,6 +623,7 @@ namespace opl {
         v.ensure_stack();
         v.sp = 0;
         v.frames.clear();
+        v.required.clear();
         try {
             v.stack[v.sp++] = null::get();              // where the callee would be
             v.enter(program, nullptr, 0);

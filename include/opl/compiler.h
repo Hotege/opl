@@ -90,6 +90,14 @@ namespace opl {
      *     error, and so is an init that is a field or static.
      *   - A member without an access specifier before it is private, as in C++.
      *
+     * Required files. require "path" runs another file at that place, once in a
+     * run of the program. All files share the global variables, so after the
+     * statement the globals of the file (and of the files that it requires) are
+     * variables of this file too, as if they had been assigned there: = and
+     * compound assignments at the top level change them. A file is compiled on
+     * its own, so it can read a global of the file that requires it, but cannot
+     * apply a compound assignment to it.
+     *
      * Other things the compiler decides:
      *   - Integer literals that do not fit in 64 bits wrap around, as integer
      *     arithmetic does. A literal with a decimal point or an exponent is a
@@ -107,6 +115,22 @@ namespace opl {
      */
     class OPL_EXPORT compiler final {
     public:
+        /** @brief What a require statement gets for its path. */
+        struct required_file {
+            code* body;                     // the compiled file, made by the same vm
+            const char* const* globals;     // the names of the globals that it makes
+            size_t global_count;
+        };
+        /**
+         * @brief Finds and compiles the file of a require statement.
+         * @param path The path as written, with the escapes decoded.
+         * @param user The pointer given to set_require_handler().
+         * @param out  Receives the file. The names are only read before the
+         *             handler is called again or compile() returns.
+         * @return false if the file cannot be used; compiling then fails.
+         */
+        using require_handler = bool (*)(const char* path, void* user, required_file& out);
+
         /**
          * @brief Constructs a compiler. Nothing is compiled until compile() is
          *        called.
@@ -124,6 +148,26 @@ namespace opl {
         compiler(const compiler&) = delete;
         compiler& operator=(const compiler&) = delete;
 
+        /**
+         * @brief Sets who handles require statements. Without a handler, which
+         *        is the default, require is a compile error. See loader.h for
+         *        the handler that reads files.
+         */
+        void set_require_handler(require_handler handler, void* user);
+        /**
+         * @brief Compiles a required file rather than a program: the code is
+         *        named "<module>", and it and its functions carry the file name,
+         *        which the trace of a runtime error shows.
+         * @param name Name of the file, or nullptr for a program (the default).
+         */
+        void set_module_file(const char* name);
+        /**
+         * @brief The number of global variables of the compiled file, including
+         *        the ones of the files that it requires.
+         */
+        size_t global_count() const;
+        /** @brief The name of a global, or nullptr if the index is out of range. */
+        const char* global_name(size_t index) const;
         /**
          * @brief Compiles the whole program.
          *

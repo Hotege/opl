@@ -72,6 +72,7 @@ namespace opl {
             _public,        // public    access specifier in a class body
             _protected,     // protected access specifier in a class body
             _private,       // private   access specifier in a class body
+            _require,       // require   runs another source file, at the top level of a file
 
             // ---- Arithmetic, comparison and assignment operators ----
             _add,           // +    addition

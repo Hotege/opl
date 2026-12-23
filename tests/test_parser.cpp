@@ -67,6 +67,7 @@ namespace {
         case nt::_this:         return "this";
         case nt::_new:          return "(new" + kids + ")";
         case nt::_super_call:   return "(super " + text + kids + ")";
+        case nt::_require:      return "(require" + kids + ")";
         }
         return "?";
     }
@@ -789,4 +790,16 @@ TEST(oplParserTest, the_class_sample_parses) {
     EXPECT_EQ(tree.find("error"), std::string::npos) << tree;
     EXPECT_NE(tree.find("(class Animal"), std::string::npos);
     EXPECT_NE(tree.find("(class Dog (extends Animal)"), std::string::npos);
+}
+
+TEST(oplParserTest, require_takes_a_string_at_the_top_level) {
+    EXPECT_EQ(parse("require \"a.opl\"\nrequire 'b'"), "(require \"a.opl\") (require 'b')");
+    const char* const sources[] = {
+        "if true\n    require \"a\"\nend", "while true\n    require \"a\"\nend",
+        "function f()\n    require \"a\"\nend", "class C\n    require \"a\"\nend",
+        "require a", "require\n\"a\"", "require(\"a\")", "x = require \"a\"", "require \"a\" + \"b\"",
+    };
+    for (const char* source : sources) {
+        EXPECT_EQ(parse(source).find("error: "), 0u) << source;
+    }
 }

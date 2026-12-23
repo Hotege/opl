@@ -100,6 +100,7 @@ namespace opl {
             { "public",   ltt::_public },
             { "protected", ltt::_protected },
             { "private",  ltt::_private },
+            { "require",  ltt::_require },
         };
         // Skips a single-line comment: from # up to, but not including, the
         // line break. Produces no token.
