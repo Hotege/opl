@@ -46,3 +46,12 @@ include(GoogleTest)
 gtest_discover_tests(opl_test
     DISCOVERY_MODE PRE_TEST
 )
+
+add_test(NAME oplCliTest
+    COMMAND ${CMAKE_COMMAND}
+        -DOPL=$<TARGET_FILE:opl_cli>
+        -DVERSION=${PROJECT_VERSION}
+        -DCODES=${CMAKE_SOURCE_DIR}/codes
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli/$<CONFIG>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cli.cmake
+)
