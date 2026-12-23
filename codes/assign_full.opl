@@ -17,12 +17,12 @@ else
 end
 
 while a >= 190
+    a -= 1
     if a > 196
         continue
     else if a <= 194
         break
     end
-    a -= 1
 end
 
 # Code in a comment produces no tokens: if x == "1 end
@@ -76,7 +76,7 @@ config["size"]["h"] += point["y"]
 function wrap(v)
     return {"value": v}
 end
-u = wrap({"ok": !false}).value
+u = wrap({"ok": !false})["value"]
 
 n = s.size()
 ch = s[0]  # a comment on the last line

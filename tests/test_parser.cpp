@@ -592,8 +592,8 @@ TEST(oplParserTest, sample_assign_full) {
         " (if (== a 200) (block (+= a 1)))"
         " (if (< b 0) (block (+= a 10)) (block (= a (- a 1))))"
         " (while (>= a 190) (block"
-            " (if (> a 196) (block (continue)) (<= a 194) (block (break)))"
-            " (-= a 1)))"
+            " (-= a 1)"
+            " (if (> a 196) (block (continue)) (<= a 194) (block (break)))))"
         " (function my_f (params x y) (block"
             " (if (!= x 10) (block (return (- 250))))"
             " (return (+ 188 y))))"
@@ -634,7 +634,7 @@ TEST(oplParserTest, sample_assign_full) {
         " (+= (index (index config \"size\") \"h\") (index point \"y\"))"
         " (function wrap (params v) (block"
             " (return (dict \"value\" v))))"
-        " (= u (. (call wrap (dict \"ok\" (! false))) value))"
+        " (= u (index (call wrap (dict \"ok\" (! false))) \"value\"))"
         " (= n (call (. s size)))"
         " (= ch (index s 0))");
 }
