@@ -12,6 +12,7 @@ function(run)
         RESULT_VARIABLE status
         OUTPUT_VARIABLE out
         ERROR_VARIABLE err
+        TIMEOUT 60      # a script that never ends fails the test
     )
     string(REPLACE "\r\n" "\n" out "${out}")
     string(REPLACE "\r\n" "\n" err "${err}")
@@ -58,6 +59,13 @@ check("shebang line" 0 "ok\n" "" shebang.opl)
 check("require" 0 "42\n" "" main.opl)
 check("end of options" 0 "dash\n" "" -- -dash.opl)
 check("sample with required files" 0 "loading math\n12 25\n1\n" "" "${CODES}/require/main.opl")
+
+# Every sample runs to its end. These two print nothing.
+check("sample assign" 0 "" "" "${CODES}/assign.opl")
+check("sample assign_full" 0 "" "" "${CODES}/assign_full.opl")
+run("${CODES}/class.opl")
+expect("sample class, status" "${status}" 0)
+expect("sample class, stderr" "${err}" "")
 
 # Errors of a script
 check("missing file" 1 "" "missing.opl: cannot open the file\n" missing.opl)
