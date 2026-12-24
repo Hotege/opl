@@ -59,6 +59,7 @@ namespace {
         case nt::_call:         return "(call" + kids + ")";
         case nt::_index:        return "(index" + kids + ")";
         case nt::_dict:         return "(dict" + kids + ")";
+        case nt::_list:         return "(list" + kids + ")";
         case nt::_class:        return "(class " + text + kids + ")";
         case nt::_extends:      return "(extends" + kids + ")";
         case nt::_access:       return "(" + text + ")";
@@ -232,7 +233,7 @@ TEST(oplParserTest, line_breaks_inside_braces) {
     EXPECT_EQ(parse("d = { # one\n 'a': 1 # two\n}"), "(= d (dict 'a' 1))");
     // Back outside of the braces, a line break ends the expression again.
     EXPECT_EQ(parse("d = {}\n(g)()"), "(= d (dict)) (expr (call g))");
-    EXPECT_EQ(parse("d = {1: 2}\n[0].f()"), "error: Expected an expression @11");
+    EXPECT_EQ(parse("d = {1: 2}\n[0].f()"), "(= d (dict 1 2)) (expr (call (. (list 0) f)))");
 }
 
 TEST(oplParserTest, dict_as_a_statement) {
@@ -386,7 +387,7 @@ TEST(oplParserTest, one_statement_per_line) {
 
 TEST(oplParserTest, line_break_ends_an_expression) {
     EXPECT_EQ(parse("a = b\n(c + 1).f()"), "(= a b) (expr (call (. (+ c 1) f)))");
-    EXPECT_EQ(parse("a = b\n[0].f()"), "error: Expected an expression @6");
+    EXPECT_EQ(parse("a = b\n[0].f()"), "(= a b) (expr (call (. (list 0) f)))");
 }
 
 TEST(oplParserTest, a_call_can_be_a_statement) {
@@ -802,4 +803,14 @@ TEST(oplParserTest, require_takes_a_string_at_the_top_level) {
     for (const char* source : sources) {
         EXPECT_EQ(parse(source).find("error: "), 0u) << source;
     }
+}
+
+TEST(oplParserTest, list_literals) {
+    EXPECT_EQ(expr("[]"), "(list)");
+    EXPECT_EQ(expr("[1, 's', obj]"), "(list 1 's' obj)");
+    EXPECT_EQ(expr("[[], {1: [2]}]"), "(list (list) (dict 1 (list 2)))");
+    EXPECT_EQ(expr("[\n1,\n2\n]"), "(list 1 2)");
+    EXPECT_EQ(expr("[1, 2][0]"), "(index (list 1 2) 0)");
+    EXPECT_EQ(parse("a = [1"), "error: Expected ']' to close the list @6");
+    EXPECT_EQ(parse("a = [1 2]"), "error: Expected ']' to close the list @7");
 }

@@ -6,15 +6,56 @@
 #include "util.h"
 
 #include <opl/object/fixed.h>
+#include <opl/object/string.h>
 #include <opl/vm.h>
 
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace opl {
+    namespace {
+        constexpr size_t MAX_DEPTH = 100;
+        thread_local size_t depth = 0;
+
+        // The containers that to_string() is busy with.
+        thread_local std::vector<const object*> printing;
+    }
+
     namespace tools {
+        depth_guard::depth_guard(const char* what) {
+            if (depth >= MAX_DEPTH) {
+                fail("maximum nesting depth exceeded while %s", what);
+            }
+            depth++;
+        }
+        depth_guard::~depth_guard() {
+            depth--;
+        }
+        printing_guard::printing_guard(const object* container) {
+            printing.push_back(container);
+        }
+        printing_guard::~printing_guard() {
+            printing.pop_back();
+        }
+        bool is_printing(const object* container) {
+            for (const object* o : printing) {
+                if (o == container) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        std::string element_text(vm& m, const object* o) {
+            if (auto s = dynamic_cast<const string*>(o)) {
+                return quote(s->data(), s->size());
+            }
+            const string* text = o->to_string(m);
+            return std::string(text->data(), text->size());
+        }
+
         void fail(const char* format, ...) {
             char buffer[256];
             va_list args;

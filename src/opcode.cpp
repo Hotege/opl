@@ -45,6 +45,7 @@ namespace opl {
             { "COMPARE",                2, -1 },
 
             { "BUILD_DICT",             3, DYNAMIC },
+            { "BUILD_LIST",             3, DYNAMIC },
             { "GET_INDEX",              1, -1 },
             { "SET_INDEX",              1, -3 },
             { "GET_ATTR",               3,  0 },
@@ -94,6 +95,8 @@ namespace opl {
         switch (op) {
         case opcode::_build_dict:
             return 1 - 2 * static_cast<int>(read_u16(ins + 1));
+        case opcode::_build_list:
+            return 1 - static_cast<int>(read_u16(ins + 1));
         case opcode::_call:
             return -static_cast<int>(ins[1]);
         case opcode::_call_method:

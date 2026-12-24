@@ -1037,3 +1037,38 @@ TEST_F(oplVmTest, instances_that_refer_to_themselves_are_garbage_like_any_other_
     EXPECT_EQ(run("class A\npublic:\nme\nend\ni = 0\nwhile i < 100000\n    a = new A()\n    a.me = a\n    i += 1\nend\n"), "");
     EXPECT_LT(vm.heap().count(), 5000u);
 }
+
+TEST_F(oplVmTest, a_list_holds_references_of_any_type) {
+    EXPECT_EQ(run("obj = {\"k\": 1}\na = [1, \"s\", obj]\nprint(a)\nobj[\"k\"] = 2\nprint(a[2])\n"
+        "b = a\nb[0] = 9\nprint(a[0], a.size())\n"),
+        "[1, \"s\", {\"k\": 1}]\n{\"k\": 2}\n9 3\n");
+}
+
+TEST_F(oplVmTest, list_methods) {
+    EXPECT_EQ(run("a = []\na.append(1)\na.append(3)\na.insert(1, 2)\na.insert(3, 4)\nprint(a)\n"
+        "print(a.pop(), a)\na.remove(0)\nprint(a, a.has(3), a.has(1))\na.clear()\nprint(a, a.size())\n"),
+        "[1, 2, 3, 4]\n4 [1, 2, 3]\n[2, 3] true false\n[] 0\n");
+}
+
+TEST_F(oplVmTest, list_comparison_truth_and_cycles) {
+    EXPECT_EQ(run("print([1, [2]] == [1.0, [2]], [1, 2] == [2, 1], [] != {})\n"
+        "if []\nprint(\"no\")\nend\na = [1]\na.append(a)\nd = {\"a\": a}\na.append(d)\nprint(a)\nprint(a == a)\n"),
+        "true false true\n[1, [...], {\"a\": [...]}]\ntrue\n");
+}
+
+TEST_F(oplVmTest, list_errors) {
+    const std::string at = "\n  at <main>, line 1";
+    EXPECT_EQ(run("print([1][1])"), "error: list index out of range: 1" + at);
+    EXPECT_EQ(run("print([1][-1])"), "error: list index out of range: -1" + at);
+    EXPECT_EQ(run("print([1][\"0\"])"), "error: list index must be an integer, not 'string'" + at);
+    EXPECT_EQ(run("[].pop()"), "error: pop() from an empty list" + at);
+    EXPECT_EQ(run("[].insert(1, 0)"), "error: list index out of range: 1" + at);
+    EXPECT_EQ(run("d = {}\nd[[]] = 1"), "error: unhashable type: 'list'\n  at <main>, line 2");
+    EXPECT_EQ(run("a = []\nb = []\na.append(a)\nb.append(b)\nprint(a == b)"),
+        "error: maximum nesting depth exceeded while comparing a list\n  at <main>, line 5");
+}
+
+TEST_F(oplVmTest, list_items_survive_the_collections) {
+    EXPECT_EQ(run("a = []\ni = 0\nwhile i < 5000\na.append([i, \"x\"])\ni += 1\nend\nprint(a[0], a[4999])\n"),
+        "[0, \"x\"] [4999, \"x\"]\n");
+}

@@ -28,6 +28,7 @@
 #include <opl/object/class_object.h>
 #include <opl/object/code.h>
 #include <opl/object/dict.h>
+#include <opl/object/list.h>
 #include <opl/object/instance.h>
 #include <opl/object/native_function.h>
 #include <opl/object/null.h>
@@ -308,7 +309,7 @@ namespace opl {
                         break;
                     }
 
-                    // ---- Dictionaries, indexing and members ----
+                    // ---- Containers, indexing and members ----
                     case opcode::_build_dict: {
                         const size_t pairs = read_u16(ip);
                         ip += 2;
@@ -319,6 +320,18 @@ namespace opl {
                         }
                         sp -= 2 * pairs;
                         stack[sp++] = d;
+                        break;
+                    }
+                    case opcode::_build_list: {
+                        const size_t count = read_u16(ip);
+                        ip += 2;
+                        list* l = heap.make<list>();
+                        object** items = &stack[sp - count];
+                        for (size_t i = 0; i < count; ++i) {
+                            l->append(items[i]);
+                        }
+                        sp -= count;
+                        stack[sp++] = l;
                         break;
                     }
                     case opcode::_get_index: {

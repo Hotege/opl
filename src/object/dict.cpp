@@ -105,38 +105,6 @@ namespace opl {
     };
 
     namespace {
-        // dict.equals() and to_string() call themselves through the values, and
-        // a dict can contain itself. Both are cut off at this depth, which also
-        // keeps a very deep but finite nesting from overflowing the stack.
-        constexpr size_t MAX_DEPTH = 100;
-        thread_local size_t depth = 0;
-
-        class depth_guard {
-        public:
-            explicit depth_guard(const char* what) {
-                if (depth >= MAX_DEPTH) {
-                    tools::fail("maximum nesting depth exceeded while %s a dict", what);
-                }
-                depth++;
-            }
-            ~depth_guard() {
-                depth--;
-            }
-            depth_guard(const depth_guard&) = delete;
-            depth_guard& operator=(const depth_guard&) = delete;
-        };
-
-        // The dicts that to_string() is busy with, to print {...} for a cycle.
-        thread_local std::vector<const dict*> printing;
-
-        // The text of a key or a value inside a dict: strings are quoted.
-        std::string element_text(vm& m, const object* o) {
-            if (auto s = dynamic_cast<const string*>(o)) {
-                return tools::quote(s->data(), s->size());
-            }
-            const string* text = o->to_string(m);
-            return std::string(text->data(), text->size());
-        }
         void check_arguments(const char* name, size_t argc, size_t expected) {
             if (argc != expected) {
                 tools::fail("%s() takes %zu argument(s) but %zu were given", name, expected, argc);
@@ -246,7 +214,7 @@ namespace opl {
         if (impl->live != other->impl->live) {
             return false;
         }
-        depth_guard guard("comparing");
+        tools::depth_guard guard("comparing a dict");
         for (const auto& e : impl->entries) {
             if (!e.key) {
                 continue;
@@ -259,38 +227,30 @@ namespace opl {
         return true;
     }
     string* dict::to_string(vm& m) const {
-        for (const dict* d : printing) {
-            if (d == this) {
-                return m.heap().make<string>("{...}", 5);
-            }
+        if (tools::is_printing(this)) {
+            return m.heap().make<string>("{...}", 5);
         }
-        depth_guard guard("printing");
-        printing.push_back(this);
+        tools::depth_guard guard("printing a dict");
+        tools::printing_guard cycle(this);
         std::string text = "{";
-        try {
-            bool first = true;
-            for (const auto& e : impl->entries) {
-                if (!e.key) {
-                    continue;
-                }
-                if (!first) {
-                    text += ", ";
-                }
-                first = false;
-                text += element_text(m, e.key) + ": " + element_text(m, e.value);
+        bool first = true;
+        for (const auto& e : impl->entries) {
+            if (!e.key) {
+                continue;
             }
-        } catch (...) {
-            printing.pop_back();
-            throw;
+            if (!first) {
+                text += ", ";
+            }
+            first = false;
+            text += tools::element_text(m, e.key) + ": " + tools::element_text(m, e.value);
         }
-        printing.pop_back();
         text += "}";
         return m.heap().make<string>(text.data(), text.size());
     }
     object* dict::get_index(vm& m, object* key) {
         object* value = get(key);
         if (!value) {
-            tools::fail("key not found: %s", element_text(m, key).c_str());
+            tools::fail("key not found: %s", tools::element_text(m, key).c_str());
         }
         return value;
     }
@@ -309,7 +269,7 @@ namespace opl {
         if (std::strcmp(name, "remove") == 0) {
             check_arguments(name, argc, 1);
             if (!remove(args[0])) {
-                tools::fail("key not found: %s", element_text(m, args[0]).c_str());
+                tools::fail("key not found: %s", tools::element_text(m, args[0]).c_str());
             }
             return null::get();
         }
