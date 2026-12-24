@@ -108,3 +108,62 @@ run(hello.opl extra)
 expect("extra argument, status" "${status}" 2)
 expect("extra argument, stdout" "${out}" "")
 expect_match("extra argument, stderr" "${err}" "^opl: unexpected argument 'extra'\n")
+
+# Bytecode files
+check("compile" 0 "" "" -c hello.opl)
+check("run bytecode" 0 "hello 3\n" "" hello.oplc)
+check("compile again" 0 "" "" --compile hello.opl)
+check("compile to a name" 0 "" "" -c -o app.bin main.opl)
+file(RENAME "${WORK}/lib" "${WORK}/lib_away")
+file(RENAME "${WORK}/main.opl" "${WORK}/main_away.opl")
+check("bytecode needs no source" 0 "42\n" "" app.bin)
+file(RENAME "${WORK}/lib_away" "${WORK}/lib")
+file(RENAME "${WORK}/main_away.opl" "${WORK}/main.opl")
+
+# A sample gives the same from its bytecode as from its source.
+foreach(sample assign assign_full class require/main)
+    run("${CODES}/${sample}.opl")
+    set(source_status "${status}")
+    set(source_out "${out}")
+    set(source_err "${err}")
+    check("compile ${sample}" 0 "" "" -c -o sample.oplc "${CODES}/${sample}.opl")
+    check("bytecode of ${sample}" "${source_status}" "${source_out}" "${source_err}" sample.oplc)
+endforeach()
+
+check("compile for a trace" 0 "" "" -c fails.opl)
+check("runtime error from bytecode" 1 "before\n" "${trace}" fails.oplc)
+check("compile stripped" 0 "" "" -c --strip fails.opl)
+check("runtime error without lines" 1 "before\n"
+    "runtime error: undefined variable 'nothing'\n  at <main>\n" fails.oplc)
+
+# A failed compile writes nothing and keeps an older output.
+run(-c syntax.opl)
+expect("compile error, status" "${status}" 1)
+expect_match("compile error, stderr" "${err}" "^syntax\\.opl:2:5: ")
+if(EXISTS "${WORK}/syntax.oplc")
+    message(SEND_ERROR "a failed compile wrote a file")
+endif()
+file(SHA256 "${WORK}/app.bin" before)
+run(-c -o app.bin syntax.opl)
+file(SHA256 "${WORK}/app.bin" after)
+expect("old output after a compile error" "${after}" "${before}")
+
+# Sources are never overwritten.
+file(SHA256 "${WORK}/lib/util.opl" before)
+check("output is a required file" 1 ""
+    "opl: will not overwrite 'lib/util.opl', which is not a bytecode file\n" -c -o lib/util.opl main.opl)
+check("output is the input" 1 ""
+    "opl: will not overwrite 'hello.opl', which is not a bytecode file\n" -c -o hello.opl hello.opl)
+file(SHA256 "${WORK}/lib/util.opl" after)
+expect("required file after a refused compile" "${after}" "${before}")
+
+check("compile bytecode" 1 "" "opl: 'hello.oplc' is already a bytecode file\n" -c hello.oplc)
+string(ASCII 127 79 80 76 magic)
+file(WRITE "${WORK}/cut.oplc" "${magic}")
+check("damaged bytecode" 1 "" "cut.oplc: the file is damaged: it is cut off\n" cut.oplc)
+
+foreach(line "-o;x;hello.opl" "--strip;hello.opl" "-c;-o" "-c;-o;a;-o;b;hello.opl" "-c;hello.opl;-o;x")
+    run(${line})
+    expect("usage '${line}', status" "${status}" 2)
+    expect_match("usage '${line}', stderr" "${err}" "^opl: ")
+endforeach()
