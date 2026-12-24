@@ -59,6 +59,7 @@ namespace opl {
             case opcode::_store_boxed:
             case opcode::_load_free:
             case opcode::_build_dict:
+            case opcode::_build_list:
                 return std::to_string(read_u16(ins + 1));
             case opcode::_require: {
                 object* value = nullptr;

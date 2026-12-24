@@ -16,7 +16,7 @@
  * collector. Predicates (truthy, hash, equals, eql, compare) never allocate.
  *
  * Classes:
- *   values      integer, fixed, boolean, string, dict, null
+ *   values      integer, fixed, boolean, string, dict, list, null
  *   callables   function, native_function
  *   user types  class_object (a class), instance (an object made by new)
  *   internal    code, cell   (not reachable from opl source code)

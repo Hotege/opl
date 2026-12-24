@@ -1094,3 +1094,9 @@ TEST_F(oplCompilerTest, the_disassembly_of_every_sample_program_is_well_formed) 
     }
     EXPECT_GE(found, 1u);
 }
+
+TEST_F(oplCompilerTest, list_literals) {
+    EXPECT_EQ(main_of("a = []\nb = [1, \"s\", a]\n"),
+        "BUILD_LIST 0; STORE_GLOBAL a; LOAD_CONST 1; LOAD_STRING \"s\"; LOAD_GLOBAL a; BUILD_LIST 3; "
+        "STORE_GLOBAL b; LOAD_NULL; RETURN");
+}

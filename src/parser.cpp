@@ -676,9 +676,25 @@ namespace opl {
             }
             case tt::_l_brace:
                 return parse_dict();
+            case tt::_l_backet:
+                return parse_list();
             default:
                 fail("Expected an expression");
             }
+        }
+        // A list literal. The items are full expressions.
+        size_t parse_list() {
+            size_t list = make(nt::_list, advance());
+            group_depth++;
+            if (!at(tt::_r_backet)) {
+                do {
+                    add(list, parse_expr());
+                } while (match(tt::_comma));
+            }
+            // As with a call, leave the group before consuming the closing token.
+            group_depth--;
+            expect(tt::_r_backet, "Expected ']' to close the list");
+            return list;
         }
         // A dictionary literal. Keys and values are both full expressions.
         size_t parse_dict() {

@@ -48,6 +48,33 @@ namespace opl {
         std::string format_double(double v);
         /** @brief The text of a string as a literal: in double quotes, with escapes. */
         std::string quote(const char* data, size_t size);
+
+        /**
+         * @brief Counts one level of recursion into a dict or a list for as long
+         *        as it is alive. equals() and to_string() of the containers call
+         *        themselves through their items, and a container can contain
+         *        itself. Throws runtime_error at 100 levels, counted over both.
+         */
+        class depth_guard {
+        public:
+            /** @param what For the message, e.g. "printing a list". */
+            explicit depth_guard(const char* what);
+            ~depth_guard();
+            depth_guard(const depth_guard&) = delete;
+            depth_guard& operator=(const depth_guard&) = delete;
+        };
+        /** @brief Marks a container as being printed for as long as it is alive. */
+        class printing_guard {
+        public:
+            explicit printing_guard(const object* container);
+            ~printing_guard();
+            printing_guard(const printing_guard&) = delete;
+            printing_guard& operator=(const printing_guard&) = delete;
+        };
+        /** @brief Whether to_string() is already busy with the container, i.e. a cycle. */
+        bool is_printing(const object* container);
+        /** @brief The text of an item inside a container: strings are quoted. */
+        std::string element_text(vm& m, const object* o);
     }
 }
 

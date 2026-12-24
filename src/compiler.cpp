@@ -498,7 +498,7 @@ namespace opl {
                     }
                     break;
                 default:
-                    // _unary, _binary, _call, _new, _index, _member and _dict: every child is an
+                    // _unary, _binary, _call, _new, _index, _member, _dict and _list: every child is an
                     // expression. For a _member the child is the object, the name is not one.
                     for (size_t i = 0; i < n.child_count; ++i) {
                         analyze_expr(s.child_of(id, i));
@@ -1180,6 +1180,16 @@ namespace opl {
                     emit_u16(opcode::_build_dict, pairs, pos);
                     break;
                 }
+                case nt::_list:
+                    if (n.child_count >= MAX_ENTRIES) {
+                        fail("Too many items in a list literal", pos);
+                    }
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        gen_expr(s.child_of(id, i));
+                    }
+                    mark(id);
+                    emit_u16(opcode::_build_list, n.child_count, pos);
+                    break;
                 default:
                     fail("Internal error: unexpected node in an expression", pos);
                 }

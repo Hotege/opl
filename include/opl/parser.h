@@ -41,10 +41,11 @@ namespace opl {
      *   expr      = unary { binary_op unary }
      *   unary     = ( "-" | "!" | "~" ) unary | postfix
      *   postfix   = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "." NAME }
-     *   primary   = NUMBER | STRING | "true" | "false" | "null" | NAME | "this" | "(" expr ")" | dict
+     *   primary   = NUMBER | STRING | "true" | "false" | "null" | NAME | "this" | "(" expr ")" | dict | list
      *             | "new" primary { "." NAME | "[" expr "]" } "(" [ expr { "," expr } ] ")"
      *             | "super" "." NAME "(" [ expr { "," expr } ] ")"
      *   dict      = "{" [ expr ":" expr { "," expr ":" expr } ] "}"
+     *   list      = "[" [ expr { "," expr } ] "]"
      * @endcode
      *
      * Operator precedence, lowest first:
@@ -133,6 +134,9 @@ namespace opl {
 
             // ---- Statements, continued ----
             _require,   // require     | string literal (the path)
+
+            // ---- Expressions, continued ----
+            _list,      // [           | item...
         };
         /** @brief A node of the syntax tree. Children are read with get_child(). */
         struct node {

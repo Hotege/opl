@@ -71,8 +71,9 @@ namespace opl {
         _ne,                //                    a b -> boolean   a != b
         _compare,           // u8 compare_op      a b -> boolean
 
-        // ---- Dictionaries, indexing and members ----
+        // ---- Containers, indexing and members ----
         _build_dict,        // u16 n              k1 v1 ... kn vn -> dict
+        _build_list,        // u16 n              v1 ... vn -> list
         _get_index,         //                    obj key -> value
         _set_index,         //                    obj key value ->
         _get_attr,          // u16 name           obj -> value     x.name without parentheses
