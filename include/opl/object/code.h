@@ -114,6 +114,14 @@ namespace opl {
          *        if no line was recorded for it.
          */
         size_t line_at(size_t offset) const;
+        /** @brief Number of records made by add_line(). */
+        size_t line_count() const;
+        /**
+         * @brief Reads a record of add_line(), for writing the code to a file.
+         * @param index 0-based, in the order of the offsets.
+         * @return true if the index is valid; otherwise the outputs are unchanged.
+         */
+        bool get_line(size_t index, size_t& offset, size_t& line) const;
 
         const char* type_name() const override;
         void trace(gc& g) override;                 // every constant

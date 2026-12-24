@@ -128,6 +128,17 @@ namespace opl {
         }
         return line;
     }
+    size_t code::line_count() const {
+        return impl->lines.size();
+    }
+    bool code::get_line(size_t index, size_t& offset, size_t& line) const {
+        if (index >= impl->lines.size()) {
+            return false;
+        }
+        offset = impl->lines[index].first;
+        line = impl->lines[index].second;
+        return true;
+    }
     const char* code::type_name() const {
         return "code";
     }
