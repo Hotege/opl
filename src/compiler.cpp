@@ -16,7 +16,9 @@
  * The generator then walks the tree again and writes the instructions, with
  * the answers of the scoper looked up by node id. An operator whose operands
  * are constants is applied there, with the functions that the vm would use,
- * and only its result is written.
+ * and only its result is written. It also remembers the variables that hold a
+ * known number, boolean or null, and takes them for constants where nothing can
+ * have changed them.
  *
  * Both passes recurse on the syntax tree, whose depth the parser limits. An
  * error is thrown as compile_error and caught in _compiler::run(), so the
@@ -642,8 +644,104 @@ namespace opl {
                 std::map<std::string, size_t> constants;    // value -> index, to share constants
             };
             frame* fr = nullptr;
+            // The value of a constant expression, and the number of variables that
+            // it was passed through: 0 for one made of literals only.
+            struct constant {
+                object* value = nullptr;
+                int depth = 0;
+            };
+            // A value is followed through at most this many variables.
+            static constexpr int MAX_PROPAGATION = 8;
+            // At most this many variables are known at a time. The table is
+            // copied at every branch, so its size must not grow with the program.
+            static constexpr size_t MAX_KNOWN = 256;
+            // The variables of the current function whose value is known where the
+            // code is being written, by variable id.
+            using facts = std::map<size_t, constant>;
+            facts known;
             // By id of an operator node: its value, or nullptr if it is not a constant.
-            std::map<size_t, object*> folded;
+            std::map<size_t, constant> folded;
+
+            // ---- Known variables ----
+            // Records what an assignment to the variable of b gives. A string is
+            // mutable and can have other names, so it is never taken for known.
+            void remember(const binding& b, constant c) {
+                if (b.var == NONE) {
+                    return;
+                }
+                if (c.value && c.depth < MAX_PROPAGATION && !dynamic_cast<const string*>(c.value)) {
+                    known[b.var] = { c.value, c.depth + 1 };
+                    if (known.size() > MAX_KNOWN) {
+                        known.erase(known.begin());     // the one that was declared first
+                    }
+                } else {
+                    known.erase(b.var);
+                }
+            }
+            // A call can run native code, and require runs another file. Both can
+            // assign globals. Locals are assigned by their own function only.
+            void forget_globals() {
+                for (auto it = known.begin(); it != known.end();) {
+                    it = sc.vars[it->first].global ? known.erase(it) : std::next(it);
+                }
+            }
+            // Forgets what a loop can change, since its code is also reached from
+            // its end. The walk keeps its own stack, not to recurse any deeper.
+            void forget_assigned(size_t loop_node) {
+                std::vector<size_t> todo = { loop_node };
+                bool calls = false;
+                while (!todo.empty()) {
+                    const size_t id = todo.back();
+                    todo.pop_back();
+                    const parser::node n = s.node_of(id);
+                    size_t var = NONE;
+                    if (n.type == nt::_assign) {
+                        if (s.node_of(s.child_of(id, 0)).type == nt::_name) {
+                            var = sc.bindings[id].var;
+                        }
+                    } else if (n.type == nt::_function || n.type == nt::_class) {
+                        var = sc.bindings[id].var;      // NONE for a method
+                    } else if (n.type == nt::_call || n.type == nt::_new || n.type == nt::_super_call) {
+                        calls = true;
+                    }
+                    if (var != NONE) {
+                        known.erase(var);
+                    }
+                    for (size_t i = 0; i < n.child_count; ++i) {
+                        todo.push_back(s.child_of(id, i));
+                    }
+                }
+                if (calls) {
+                    forget_globals();
+                }
+            }
+            static bool same_value(const object* a, const object* b) {
+                if (const integer* i = dynamic_cast<const integer*>(a)) {
+                    const integer* j = dynamic_cast<const integer*>(b);
+                    return j && i->value() == j->value();
+                }
+                if (const fixed* f = dynamic_cast<const fixed*>(a)) {
+                    const fixed* g = dynamic_cast<const fixed*>(b);
+                    if (!g) {
+                        return false;
+                    }
+                    const double x = f->value(), y = g->value();
+                    return std::memcmp(&x, &y, sizeof(x)) == 0;     // 0.0 is not -0.0
+                }
+                return a == b;      // true, false and null are single objects
+            }
+            // Keeps only what both ways to the same place agree on.
+            static void merge(facts& into, const facts& other) {
+                for (auto it = into.begin(); it != into.end();) {
+                    const auto o = other.find(it->first);
+                    if (o == other.end() || !same_value(it->second.value, o->second.value)) {
+                        it = into.erase(it);
+                    } else {
+                        it->second.depth = std::max(it->second.depth, o->second.depth);
+                        ++it;
+                    }
+                }
+            }
 
             // ---- Writing instructions ----
             size_t emit_bytes(const std::vector<uint8_t>& ins, size_t pos) {
@@ -781,6 +879,10 @@ namespace opl {
                 f.func = func;
                 frame* saved = fr;
                 fr = &f;
+                // A function starts knowing nothing: whatever is outside it can
+                // change between its definition and a call.
+                facts outer;
+                outer.swap(known);
                 const size_t pos = s.pos_of(body);
 
                 if (params != NONE) {
@@ -812,6 +914,7 @@ namespace opl {
                 c->set_local_count(sc.funcs[func].slot_count);
                 c->set_stack_size(static_cast<size_t>(f.max_depth));
                 fr = saved;
+                known.swap(outer);
                 return c;
             }
             // Compiles a function node under the name code_name, and adds its code as
@@ -848,6 +951,7 @@ namespace opl {
                 begin_declaration(b, pos);
                 emit_make_function(id, index);
                 store_var(b, name, pos);
+                remember(b, {});
             }
             // A class statement:
             //   [new cell for the name]; [base class]; the value of each member that has one;
@@ -923,6 +1027,7 @@ namespace opl {
                 mark(id);
                 emit_bytes(ins, pos);
                 store_var(b, class_name, pos);
+                remember(b, {});
             }
 
             // ---- Statements ----
@@ -956,6 +1061,7 @@ namespace opl {
                     mark(id);
                     emit_u16(opcode::_require, add_constant(sc.modules.at(id), pos), pos);
                     emit(opcode::_pop, pos);
+                    forget_globals();
                     break;
                 case nt::_break:
                     fr->loops.back().breaks.push_back(emit_jump(opcode::_jump, pos));
@@ -992,11 +1098,24 @@ namespace opl {
                 const size_t pos = s.pos_of(id);
                 const size_t count = s.node_of(id).child_count;
                 std::vector<size_t> ends;
+                facts after;                            // what all finished branches agree on
+                bool first = true;
+                const auto join = [&]() {
+                    if (first) {
+                        after = known;
+                        first = false;
+                    } else {
+                        merge(after, known);
+                    }
+                };
                 size_t i = 0;
                 for (; i + 1 < count; i += 2) {
                     gen_expr(s.child_of(id, i));
                     const size_t next = emit_jump(opcode::_jump_if_false, pos);
+                    const facts otherwise = known;
                     gen_block(s.child_of(id, i + 1));
+                    join();
+                    known = otherwise;
                     if (i + 2 < count) {
                         ends.push_back(emit_jump(opcode::_jump, pos));
                     }
@@ -1005,6 +1124,8 @@ namespace opl {
                 if (i < count) {
                     gen_block(s.child_of(id, i));       // the else branch
                 }
+                join();                                 // the else branch, or none taken
+                known.swap(after);
                 for (const size_t e : ends) {
                     patch_jump(e);
                 }
@@ -1013,11 +1134,14 @@ namespace opl {
             // exit:
             void gen_while(size_t id) {
                 const size_t pos = s.pos_of(id);
+                forget_assigned(id);
                 const size_t top = fr->out->byte_count();
                 gen_expr(s.child_of(id, 0));
                 const size_t exit = emit_jump(opcode::_jump_if_false, pos);
                 fr->loops.push_back({ top, {} });
+                const facts at_exit = known;
                 gen_block(s.child_of(id, 1));
+                known = at_exit;
                 emit_jump_to(opcode::_jump, top, pos);
                 patch_jump(exit);
                 for (const size_t b : fr->loops.back().breaks) {
@@ -1059,15 +1183,23 @@ namespace opl {
                 case nt::_name: {
                     const std::string name = s.text_of(t.token);
                     const binding& b = sc.bindings[id];
+                    constant result;
                     if (plain) {
+                        result = evaluate(value);
                         begin_declaration(b, pos);
                         gen_expr(value);
                     } else {
-                        load_var(b, name, pos);
-                        gen_compound(id, op, value);
+                        result = evaluate_compound(b, op, value);
+                        if (result.value) {
+                            gen_value(result.value, pos);
+                        } else {
+                            gen_load(b, name, pos);
+                            gen_compound(id, op, value);
+                        }
                     }
                     mark(id);
                     store_var(b, name, pos);
+                    remember(b, result);
                     break;
                 }
                 case nt::_index: {
@@ -1106,66 +1238,107 @@ namespace opl {
             }
 
             // ---- Constant expressions ----
-            // The value of an expression that is made of literals and operators
-            // only, or nullptr if it is not one. An operation that fails, like
-            // 1 // 0, is not a constant: it is compiled as it is written, so the
-            // error happens when, and if, the program gets there.
-            object* evaluate(size_t id) {
+            // The value of an expression that is made of literals, known variables
+            // and operators, or no value if it is not one. An operation that fails,
+            // like 1 // 0, is not a constant: it is compiled as it is written, so
+            // the error happens when, and if, the program gets there.
+            constant evaluate(size_t id) {
                 const parser::node n = s.node_of(id);
                 if (n.type == nt::_literal) {
-                    const lexer::token t = s.token_at(n.token);
-                    switch (t.type) {
-                    case tt::_number: {
-                        const number v = parse_number(s.text_of(n.token));
-                        if (v.is_fixed) {
-                            return m.heap().make<fixed>(v.fixed);
-                        }
-                        return m.heap().make<integer>(v.integer);
-                    }
-                    case tt::_string: {
-                        const std::string bytes = decode_string(s.lex, t);
-                        return m.heap().make<string>(bytes.data(), bytes.size());
-                    }
-                    case tt::_t_flag:   return boolean::get(true);
-                    case tt::_null:     return null::get();
-                    default:            return boolean::get(false);
-                    }
+                    return { literal_value(n), 0 };
+                }
+                if (n.type == nt::_name) {
+                    const binding& b = sc.bindings[id];
+                    // A variable of an outer function is never known: it is not
+                    // in the facts of this function.
+                    const auto it = known.find(b.var);
+                    return it == known.end() ? constant{} : it->second;
                 }
                 if (n.type != nt::_unary && n.type != nt::_binary) {
-                    return nullptr;
+                    return {};
                 }
                 const auto it = folded.find(id);
                 if (it != folded.end()) {
                     return it->second;
                 }
-                object* value = apply(id);
-                folded[id] = value;
-                return value;
-            }
-            // The value of an operator node with constant operands, else nullptr.
-            object* apply(size_t id) {
-                const parser::node n = s.node_of(id);
+                constant result;
                 const tt op = s.token_at(n.token).type;
-                object* left = evaluate(s.child_of(id, 0));
-                if (!left) {
-                    return nullptr;
-                }
-                object* right = nullptr;
-                if (n.type == nt::_binary) {
-                    right = evaluate(s.child_of(id, 1));
-                    if (!right) {
-                        return nullptr;
+                const constant left = evaluate(s.child_of(id, 0));
+                if (left.value) {
+                    if (n.type == nt::_unary) {
+                        result = { apply_unary(op, left.value), left.depth };
+                    } else {
+                        const constant right = evaluate(s.child_of(id, 1));
+                        if (right.value) {
+                            result = { apply_binary(op, left.value, right.value),
+                                std::max(left.depth, right.depth) };
+                        }
                     }
+                }
+                folded[id] = result;
+                return result;
+            }
+            // The value that a compound assignment to a known variable gives.
+            constant evaluate_compound(const binding& b, tt op, size_t value) {
+                const auto it = known.find(b.var);
+                if (it == known.end()) {
+                    return {};
+                }
+                const constant left = it->second;
+                const constant right = evaluate(value);
+                if (!right.value) {
+                    return {};
+                }
+                object* result = nullptr;
+                if (op == tt::_s_and) {
+                    result = boolean::get(left.value->truthy() && right.value->truthy());
+                } else if (op == tt::_s_or) {
+                    result = boolean::get(left.value->truthy() || right.value->truthy());
+                } else {
+                    binary_op bop = binary_op::_add;
+                    to_binary_op(op, bop);
+                    try {
+                        // left is not a string, so this makes a new object.
+                        result = left.value->assign_op(m, bop, right.value);
+                    } catch (const runtime_error&) {
+                        // Left for the run.
+                    }
+                }
+                return { result, std::max(left.depth, right.depth) };
+            }
+            object* literal_value(const parser::node& n) {
+                const lexer::token t = s.token_at(n.token);
+                switch (t.type) {
+                case tt::_number: {
+                    const number v = parse_number(s.text_of(n.token));
+                    if (v.is_fixed) {
+                        return m.heap().make<fixed>(v.fixed);
+                    }
+                    return m.heap().make<integer>(v.integer);
+                }
+                case tt::_string: {
+                    const std::string bytes = decode_string(s.lex, t);
+                    return m.heap().make<string>(bytes.data(), bytes.size());
+                }
+                case tt::_t_flag:   return boolean::get(true);
+                case tt::_null:     return null::get();
+                default:            return boolean::get(false);
+                }
+            }
+            object* apply_unary(tt op, object* operand) {
+                if (op == tt::_not) {
+                    return boolean::get(!operand->truthy());
                 }
                 try {
-                    if (n.type == nt::_unary) {
-                        if (op == tt::_not) {
-                            return boolean::get(!left->truthy());
-                        }
-                        return left->unary(m, op == tt::_sub ? unary_op::_neg : unary_op::_b_not);
-                    }
-                    binary_op bop = binary_op::_add;
-                    compare_op cop = compare_op::_lt;
+                    return operand->unary(m, op == tt::_sub ? unary_op::_neg : unary_op::_b_not);
+                } catch (const runtime_error&) {
+                    return nullptr;     // left for the run
+                }
+            }
+            object* apply_binary(tt op, object* left, object* right) {
+                binary_op bop = binary_op::_add;
+                compare_op cop = compare_op::_lt;
+                try {
                     if (op == tt::_and) {
                         return boolean::get(left->truthy() && right->truthy());
                     } else if (op == tt::_or) {
@@ -1178,14 +1351,24 @@ namespace opl {
                         return boolean::get(left->compare(cop, right));
                     } else if (to_binary_op(op, bop)) {
                         // assign_op, so that a string grows in place and a long
-                        // chain of + does not copy it for every part. Nothing
-                        // else uses left once this has given a value.
+                        // chain of + does not copy it for every part. A string
+                        // operand is never a known variable, so nothing else
+                        // uses left once this has given a value.
                         return left->assign_op(m, bop, right);
                     }
                 } catch (const runtime_error&) {
                     // Left for the run.
                 }
                 return nullptr;
+            }
+            // Pushes the value of a variable.
+            void gen_load(const binding& b, const std::string& name, size_t pos) {
+                const auto it = known.find(b.var);
+                if (it != known.end()) {
+                    gen_value(it->second.value, pos);
+                } else {
+                    load_var(b, name, pos);
+                }
             }
             // Writes the instruction that pushes a value that evaluate() gave.
             void gen_value(const object* value, size_t pos) {
@@ -1210,14 +1393,14 @@ namespace opl {
                 mark(id);
                 switch (n.type) {
                 case nt::_literal:
-                    gen_value(evaluate(id), pos);
+                    gen_value(evaluate(id).value, pos);
                     break;
                 case nt::_name:
-                    load_var(sc.bindings[id], s.text_of(n.token), pos);
+                    gen_load(sc.bindings[id], s.text_of(n.token), pos);
                     break;
                 case nt::_unary:
                 case nt::_binary:
-                    if (const object* value = evaluate(id)) {
+                    if (const object* value = evaluate(id).value) {
                         gen_value(value, pos);
                     } else if (n.type == nt::_unary) {
                         gen_unary(id);
@@ -1336,6 +1519,7 @@ namespace opl {
                 }
                 mark(id);
                 emit_u8(opcode::_new, argc, pos);
+                forget_globals();
             }
             // super.name(args): this and the arguments, then CALL_SUPER.
             void gen_super_call(size_t id) {
@@ -1354,6 +1538,7 @@ namespace opl {
                 emit_bytes({ static_cast<uint8_t>(opcode::_call_super),
                     static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
                     static_cast<uint8_t>(argc) }, pos);
+                forget_globals();
             }
             void gen_call(size_t id) {
                 const parser::node n = s.node_of(id);
@@ -1375,6 +1560,7 @@ namespace opl {
                     emit_bytes({ static_cast<uint8_t>(opcode::_call_method),
                         static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
                         static_cast<uint8_t>(argc) }, pos);
+                    forget_globals();
                     return;
                 }
                 gen_expr(callee);
@@ -1383,6 +1569,7 @@ namespace opl {
                 }
                 mark(id);
                 emit_u8(opcode::_call, argc, pos);
+                forget_globals();
             }
         };
     }

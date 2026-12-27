@@ -50,6 +50,12 @@ namespace {
         return m.heap().make<opl::integer>(static_cast<int64_t>(after - before));
     }
 
+    // change(): assigns the global x, as native code of an embedder may, and returns 5.
+    opl::object* native_change(opl::vm& m, opl::object**, size_t) {
+        m.set_global("x", m.heap().make<opl::integer>(100));
+        return m.heap().make<opl::integer>(5);
+    }
+
     class oplVmTest : public ::testing::Test {
     protected:
         opl::vm vm;
@@ -1120,7 +1126,7 @@ TEST_F(oplVmTest, a_folded_expression_has_the_value_it_would_have_at_run_time) {
         for (const std::string b : values) {
             for (const std::string op : operators) {
                 const std::string folded = run("print((" + a + ") " + op + " (" + b + "))");
-                const std::string computed = run("a = " + a + "\nb = " + b + "\nprint(a " + op + " b)");
+                const std::string computed = run("function f(a, b)\nprint(a " + op + " b)\nend\nf(" + a + ", " + b + ")");
                 // An error is on a different line, so only the first line is compared.
                 EXPECT_EQ(folded.substr(0, folded.find('\n')), computed.substr(0, computed.find('\n')))
                     << a << " " << op << " " << b;
@@ -1137,4 +1143,37 @@ TEST_F(oplVmTest, a_folded_string_is_a_new_string_every_time) {
 TEST_F(oplVmTest, a_constant_operation_that_fails_does_so_only_when_it_is_reached) {
     EXPECT_EQ(run("print(1)\nif false\nx = 1 // 0\nend\nprint(2)\nx = 1 // 0\n"),
         "1\n2\nerror: integer division by zero\n  at <main>, line 6");
+}
+
+// Each of these is a place where a value that was known may not be used.
+TEST_F(oplVmTest, a_loop_does_not_keep_what_it_changes) {
+    EXPECT_EQ(run("x = 0\ny = 7\ni = 0\nwhile i < 3\nprint(x, y)\nif true\nx += 1\nend\ni += 1\nend\nprint(x, i)\n"),
+        "0 7\n1 7\n2 7\n3 3\n");
+    EXPECT_EQ(run("function f()\nx = 1\ni = 0\nwhile i < 9\ni += 1\nif i == 2\nx = 5\ncontinue\nend\n"
+        "if i == 3\nbreak\nend\nend\nreturn x + i\nend\nprint(f())\n"), "8\n");
+}
+
+TEST_F(oplVmTest, branches_keep_only_what_they_agree_on) {
+    const std::string source = "function f(c, d)\nx = 1\ny = 1\nif c\nx = 2\ny = 3\nelse if d\ny = 3\nelse\n"
+        "y = 3\nend\nprint(x + 0, y + 0)\nend\nf(true, false)\nf(false, true)\nf(false, false)\n";
+    EXPECT_EQ(run(source), "2 3\n1 3\n1 3\n");
+    EXPECT_EQ(run("function f(c)\nx = 1\nif c\nx = 2\nend\nreturn x * 10\nend\nprint(f(true), f(false))\n"),
+        "20 10\n");
+    EXPECT_EQ(run("function f(c)\nx = 0.0\nif c\nx = -0.0\nend\nreturn x\nend\nprint(f(true), f(false))\n"),
+        "-0.0 0.0\n");
+}
+
+TEST_F(oplVmTest, native_code_can_change_a_global_during_a_call) {
+    vm.set_global("change", vm.heap().make<opl::native_function>("change", native_change));
+    EXPECT_EQ(run("x = 1\nchange()\nprint(x)\n"), "100\n");
+    EXPECT_EQ(run("x = 1\nprint(x, change(), x)\n"), "1 5 100\n");
+    EXPECT_EQ(run("x = 1\ni = 0\nwhile i < 2\nprint(x)\nchange()\ni += 1\nend\n"), "1\n100\n");
+    EXPECT_EQ(run("x = 1\nx += change()\nprint(x)\n"), "6\n");
+}
+
+TEST_F(oplVmTest, an_outer_variable_and_a_string_are_never_taken_for_known) {
+    EXPECT_EQ(run("function f()\nn = 1\nfunction g()\nreturn n + 1\nend\nn = 10\nreturn g()\nend\nprint(f())\n"),
+        "11\n");
+    EXPECT_EQ(run("s = \"ab\"\nt = s\nt += \"c\"\nu = s + \"d\"\ns[0] = \"x\"\nprint(s, t, u)\n"),
+        "xbc xbc abcd\n");
 }
