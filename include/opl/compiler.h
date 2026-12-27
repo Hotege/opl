@@ -105,6 +105,11 @@ namespace opl {
      *   - Escapes in a string literal: \n \t \r \0 \\ \" \' and \xHH (two hex
      *     digits). Anything else is an error.
      *   - && and || give a boolean, and so do &&= and ||=.
+     *   - An operator whose operands are all constants is applied while
+     *     compiling, and only its result is in the code: 2 * 3 + 1 is the
+     *     constant 7. An operation that would fail, like 1 // 0, is left as it
+     *     is, so the error is still a runtime error. Variables are not
+     *     constants.
      *   - x.name without parentheses is compiled as a member access, which the
      *     vm reports as a runtime error for every type except instances (a
      *     field) and classes (a static field).

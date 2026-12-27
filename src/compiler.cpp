@@ -14,7 +14,9 @@
  * declaration comes long before the inner function.
  *
  * The generator then walks the tree again and writes the instructions, with
- * the answers of the scoper looked up by node id.
+ * the answers of the scoper looked up by node id. An operator whose operands
+ * are constants is applied there, with the functions that the vm would use,
+ * and only its result is written.
  *
  * Both passes recurse on the syntax tree, whose depth the parser limits. An
  * error is thrown as compile_error and caught in _compiler::run(), so the
@@ -24,10 +26,12 @@
 #include <opl/compiler.h>
 #include <opl/opcode.h>
 #include <opl/vm.h>
+#include <opl/object/boolean.h>
 #include <opl/object/class_object.h>
 #include <opl/object/code.h>
 #include <opl/object/fixed.h>
 #include <opl/object/integer.h>
+#include <opl/object/null.h>
 #include <opl/object/string.h>
 
 #include <algorithm>
@@ -638,6 +642,8 @@ namespace opl {
                 std::map<std::string, size_t> constants;    // value -> index, to share constants
             };
             frame* fr = nullptr;
+            // By id of an operator node: its value, or nullptr if it is not a constant.
+            std::map<size_t, object*> folded;
 
             // ---- Writing instructions ----
             size_t emit_bytes(const std::vector<uint8_t>& ins, size_t pos) {
@@ -1099,51 +1105,125 @@ namespace opl {
                 }
             }
 
-            // ---- Expressions: each leaves exactly one value on the stack ----
-            void gen_number(const number& v, bool negate, size_t pos) {
-                if (v.is_fixed) {
-                    emit_u16(opcode::_load_const, fixed_constant(negate ? -v.fixed : v.fixed, pos), pos);
+            // ---- Constant expressions ----
+            // The value of an expression that is made of literals and operators
+            // only, or nullptr if it is not one. An operation that fails, like
+            // 1 // 0, is not a constant: it is compiled as it is written, so the
+            // error happens when, and if, the program gets there.
+            object* evaluate(size_t id) {
+                const parser::node n = s.node_of(id);
+                if (n.type == nt::_literal) {
+                    const lexer::token t = s.token_at(n.token);
+                    switch (t.type) {
+                    case tt::_number: {
+                        const number v = parse_number(s.text_of(n.token));
+                        if (v.is_fixed) {
+                            return m.heap().make<fixed>(v.fixed);
+                        }
+                        return m.heap().make<integer>(v.integer);
+                    }
+                    case tt::_string: {
+                        const std::string bytes = decode_string(s.lex, t);
+                        return m.heap().make<string>(bytes.data(), bytes.size());
+                    }
+                    case tt::_t_flag:   return boolean::get(true);
+                    case tt::_null:     return null::get();
+                    default:            return boolean::get(false);
+                    }
+                }
+                if (n.type != nt::_unary && n.type != nt::_binary) {
+                    return nullptr;
+                }
+                const auto it = folded.find(id);
+                if (it != folded.end()) {
+                    return it->second;
+                }
+                object* value = apply(id);
+                folded[id] = value;
+                return value;
+            }
+            // The value of an operator node with constant operands, else nullptr.
+            object* apply(size_t id) {
+                const parser::node n = s.node_of(id);
+                const tt op = s.token_at(n.token).type;
+                object* left = evaluate(s.child_of(id, 0));
+                if (!left) {
+                    return nullptr;
+                }
+                object* right = nullptr;
+                if (n.type == nt::_binary) {
+                    right = evaluate(s.child_of(id, 1));
+                    if (!right) {
+                        return nullptr;
+                    }
+                }
+                try {
+                    if (n.type == nt::_unary) {
+                        if (op == tt::_not) {
+                            return boolean::get(!left->truthy());
+                        }
+                        return left->unary(m, op == tt::_sub ? unary_op::_neg : unary_op::_b_not);
+                    }
+                    binary_op bop = binary_op::_add;
+                    compare_op cop = compare_op::_lt;
+                    if (op == tt::_and) {
+                        return boolean::get(left->truthy() && right->truthy());
+                    } else if (op == tt::_or) {
+                        return boolean::get(left->truthy() || right->truthy());
+                    } else if (op == tt::_eq) {
+                        return boolean::get(left->equals(right));
+                    } else if (op == tt::_ne) {
+                        return boolean::get(!left->equals(right));
+                    } else if (to_compare_op(op, cop)) {
+                        return boolean::get(left->compare(cop, right));
+                    } else if (to_binary_op(op, bop)) {
+                        // assign_op, so that a string grows in place and a long
+                        // chain of + does not copy it for every part. Nothing
+                        // else uses left once this has given a value.
+                        return left->assign_op(m, bop, right);
+                    }
+                } catch (const runtime_error&) {
+                    // Left for the run.
+                }
+                return nullptr;
+            }
+            // Writes the instruction that pushes a value that evaluate() gave.
+            void gen_value(const object* value, size_t pos) {
+                if (const integer* i = dynamic_cast<const integer*>(value)) {
+                    emit_u16(opcode::_load_const, integer_constant(i->value(), pos), pos);
+                } else if (const fixed* f = dynamic_cast<const fixed*>(value)) {
+                    emit_u16(opcode::_load_const, fixed_constant(f->value(), pos), pos);
+                } else if (const string* text = dynamic_cast<const string*>(value)) {
+                    const std::string bytes(text->data(), text->size());
+                    emit_u16(opcode::_load_string, string_constant(bytes, pos), pos);
+                } else if (const boolean* b = dynamic_cast<const boolean*>(value)) {
+                    emit(b->value() ? opcode::_load_true : opcode::_load_false, pos);
                 } else {
-                    // Negating in uint64_t wraps like the negation of the vm does.
-                    const int64_t i = negate
-                        ? static_cast<int64_t>(uint64_t(0) - static_cast<uint64_t>(v.integer)) : v.integer;
-                    emit_u16(opcode::_load_const, integer_constant(i, pos), pos);
+                    emit(opcode::_load_null, pos);
                 }
             }
+
+            // ---- Expressions: each leaves exactly one value on the stack ----
             void gen_expr(size_t id) {
                 const parser::node n = s.node_of(id);
                 const size_t pos = s.pos_of(id);
                 mark(id);
                 switch (n.type) {
-                case nt::_literal: {
-                    const lexer::token t = s.token_at(n.token);
-                    switch (t.type) {
-                    case tt::_number:
-                        gen_number(parse_number(s.text_of(n.token)), false, pos);
-                        break;
-                    case tt::_string:
-                        emit_u16(opcode::_load_string, string_constant(decode_string(s.lex, t), pos), pos);
-                        break;
-                    case tt::_t_flag:
-                        emit(opcode::_load_true, pos);
-                        break;
-                    case tt::_null:
-                        emit(opcode::_load_null, pos);
-                        break;
-                    default:    // _f_flag
-                        emit(opcode::_load_false, pos);
-                        break;
-                    }
+                case nt::_literal:
+                    gen_value(evaluate(id), pos);
                     break;
-                }
                 case nt::_name:
                     load_var(sc.bindings[id], s.text_of(n.token), pos);
                     break;
                 case nt::_unary:
-                    gen_unary(id);
-                    break;
                 case nt::_binary:
-                    gen_binary(id);
+                    if (const object* value = evaluate(id)) {
+                        gen_value(value, pos);
+                    } else if (n.type == nt::_unary) {
+                        gen_unary(id);
+                    } else {
+                        gen_binary(id);
+                    }
                     break;
                 case nt::_call:
                     gen_call(id);
@@ -1199,15 +1279,6 @@ namespace opl {
                 const size_t pos = s.pos_of(id);
                 const tt op = s.token_at(n.token).type;
                 const size_t operand = s.child_of(id, 0);
-                if (op == tt::_sub) {
-                    // -5 is one constant, not a negation at run time. Only a literal
-                    // is folded: -2 ** 2 is -(2 ** 2), whose operand is a **.
-                    const parser::node on = s.node_of(operand);
-                    if (on.type == nt::_literal && s.token_at(on.token).type == tt::_number) {
-                        gen_number(parse_number(s.text_of(on.token)), true, pos);
-                        return;
-                    }
-                }
                 gen_expr(operand);
                 mark(id);
                 if (op == tt::_not) {
