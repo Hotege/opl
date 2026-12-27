@@ -431,11 +431,11 @@ TEST_F(oplCompilerTest, literals_and_the_constants_they_share) {
 TEST_F(oplCompilerTest, a_minus_in_front_of_a_number_is_folded_into_it) {
     EXPECT_EQ(main_of("x = -5\ny = -2 ** 2\nz = -0.5\nw = ~1\nv = !true\n"),
         "LOAD_CONST -5; STORE_GLOBAL x; "
-        "LOAD_CONST 2; LOAD_CONST 2; BINARY **; UNARY -; STORE_GLOBAL y; "     // -(2 ** 2): not folded
+        "LOAD_CONST -4; STORE_GLOBAL y; "                                      // -(2 ** 2)
         "LOAD_CONST -0.5; STORE_GLOBAL z; "
-        "LOAD_CONST 1; UNARY ~; STORE_GLOBAL w; "
-        "LOAD_TRUE; NOT; STORE_GLOBAL v; LOAD_NULL; RETURN");
-    // Not a literal: not folded.
+        "LOAD_CONST -2; STORE_GLOBAL w; "
+        "LOAD_FALSE; STORE_GLOBAL v; LOAD_NULL; RETURN");
+    // A variable is not a constant.
     EXPECT_EQ(main_of("a = 1\nb = -a\n"),
         "LOAD_CONST 1; STORE_GLOBAL a; LOAD_GLOBAL a; UNARY -; STORE_GLOBAL b; LOAD_NULL; RETURN");
 }
@@ -502,8 +502,8 @@ TEST_F(oplCompilerTest, every_binary_operator_has_its_instruction) {
 TEST_F(oplCompilerTest, precedence_decides_the_order_of_the_instructions) {
     EXPECT_EQ(main_of("a = 1\nb = a + 2 * 3\nc = a % 3 // 2 ** 2\n"),
         "LOAD_CONST 1; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 2; LOAD_CONST 3; BINARY *; BINARY +; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 3; BINARY %; LOAD_CONST 2; LOAD_CONST 2; BINARY **; BINARY //; "
+        "LOAD_GLOBAL a; LOAD_CONST 6; BINARY +; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; LOAD_CONST 3; BINARY %; LOAD_CONST 4; BINARY //; "
         "STORE_GLOBAL c; LOAD_NULL; RETURN");
 }
 
@@ -514,6 +514,33 @@ TEST_F(oplCompilerTest, and_or_short_circuit_and_give_a_boolean) {
         "LOAD_GLOBAL a; JUMP_IF_FALSE_OR_POP ->7; LOAD_GLOBAL b; TO_BOOL; STORE_GLOBAL c; "
         "LOAD_GLOBAL a; JUMP_IF_TRUE_OR_POP ->12; LOAD_GLOBAL b; TO_BOOL; "
         "JUMP_IF_TRUE_OR_POP ->15; LOAD_GLOBAL c; TO_BOOL; STORE_GLOBAL d; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, an_operator_on_constants_is_applied_while_compiling) {
+    EXPECT_EQ(main_of("a = (2 + 3) * 4 - 7 // 2\nb = 1 / 4\nc = 1 + 0.5\nd = 1 << 4 | 3\n"),
+        "LOAD_CONST 17; STORE_GLOBAL a; LOAD_CONST 0.25; STORE_GLOBAL b; "
+        "LOAD_CONST 1.5; STORE_GLOBAL c; LOAD_CONST 19; STORE_GLOBAL d; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("a = 1 < 2 && \"x\" == \"x\"\nb = !null || 0\nc = 1 != 1.0\ns = \"ab\" + \"c\" + \"d\"\n"),
+        "LOAD_TRUE; STORE_GLOBAL a; LOAD_TRUE; STORE_GLOBAL b; LOAD_FALSE; STORE_GLOBAL c; "
+        "LOAD_STRING \"abcd\"; STORE_GLOBAL s; LOAD_NULL; RETURN");
+    // Only the result is a constant of the code, not the operands on the way to it.
+    opl::code* c = compile("a = \"x\" + \"y\" + \"z\"\nb = 1 + 2 + 3\n");
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->constant_count(), 2u);
+    // The constant part of an expression is folded inside the rest of it.
+    EXPECT_EQ(main_of("a = 1\nb = a * (60 * 60)\n"),
+        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_GLOBAL a; LOAD_CONST 3600; BINARY *; STORE_GLOBAL b; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, an_operation_that_would_fail_is_left_for_the_run) {
+    EXPECT_EQ(main_of("a = 1 // 0\nb = 1 << 64\nc = -\"s\"\nd = \"s\" + 1\n"),
+        "LOAD_CONST 1; LOAD_CONST 0; BINARY //; STORE_GLOBAL a; "
+        "LOAD_CONST 1; LOAD_CONST 64; BINARY <<; STORE_GLOBAL b; "
+        "LOAD_STRING \"s\"; UNARY -; STORE_GLOBAL c; "
+        "LOAD_STRING \"s\"; LOAD_CONST 1; BINARY +; STORE_GLOBAL d; LOAD_NULL; RETURN");
+    // A part that does not fail is still folded.
+    EXPECT_EQ(main_of("a = (2 + 3) % (1 - 1)\n"),
+        "LOAD_CONST 5; LOAD_CONST 0; BINARY %; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
 
 // ---- Assignment ----

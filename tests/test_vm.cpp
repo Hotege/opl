@@ -1110,3 +1110,31 @@ TEST_F(oplVmTest, one_place_in_the_code_can_meet_members_of_several_classes) {
         "a = [new A(), new B()]\ni = 0\nwhile i < 4\no = a[i % 2]\nprint(o.f(), o.x)\ni += 1\nend\n"),
         "A 1\nB 2\nA 1\nB 2\n");
 }
+
+TEST_F(oplVmTest, a_folded_expression_has_the_value_it_would_have_at_run_time) {
+    const char* values[] = { "0", "1", "-7", "3", "64", "9223372036854775807", "0.0", "-0.0", "2.5", "1e400",
+        "true", "false", "null", "\"\"", "\"ab\"" };
+    const char* operators[] = { "+", "-", "*", "/", "//", "%", "**", "&", "|", "^", "<<", ">>",
+        "==", "!=", "<", "<=", ">", ">=", "&&", "||" };
+    for (const std::string a : values) {
+        for (const std::string b : values) {
+            for (const std::string op : operators) {
+                const std::string folded = run("print((" + a + ") " + op + " (" + b + "))");
+                const std::string computed = run("a = " + a + "\nb = " + b + "\nprint(a " + op + " b)");
+                // An error is on a different line, so only the first line is compared.
+                EXPECT_EQ(folded.substr(0, folded.find('\n')), computed.substr(0, computed.find('\n')))
+                    << a << " " << op << " " << b;
+            }
+        }
+    }
+}
+
+TEST_F(oplVmTest, a_folded_string_is_a_new_string_every_time) {
+    EXPECT_EQ(run("i = 0\nwhile i < 3\ns = \"a\" + \"b\"\ns += \"c\"\nprint(s)\ni += 1\nend\n"),
+        "abc\nabc\nabc\n");
+}
+
+TEST_F(oplVmTest, a_constant_operation_that_fails_does_so_only_when_it_is_reached) {
+    EXPECT_EQ(run("print(1)\nif false\nx = 1 // 0\nend\nprint(2)\nx = 1 // 0\n"),
+        "1\n2\nerror: integer division by zero\n  at <main>, line 6");
+}
