@@ -108,8 +108,14 @@ namespace opl {
      *   - An operator whose operands are all constants is applied while
      *     compiling, and only its result is in the code: 2 * 3 + 1 is the
      *     constant 7. An operation that would fail, like 1 // 0, is left as it
-     *     is, so the error is still a runtime error. Variables are not
-     *     constants.
+     *     is, so the error is still a runtime error.
+     *   - A variable that holds a known number, boolean or null counts as a
+     *     constant: after a = 2, b = a * 3 stores 6. A value is followed
+     *     through at most 8 variables, and at
+     *     most 256 variables are known at a time. What is known is dropped where it may no
+     *     longer hold: for variables assigned in a loop, where branches
+     *     disagree, and for globals at every call and require. Strings and
+     *     variables of outer functions are never known.
      *   - x.name without parentheses is compiled as a member access, which the
      *     vm reports as a runtime error for every type except instances (a
      *     field) and classes (a static field).

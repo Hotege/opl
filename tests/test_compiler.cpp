@@ -436,8 +436,8 @@ TEST_F(oplCompilerTest, a_minus_in_front_of_a_number_is_folded_into_it) {
         "LOAD_CONST -2; STORE_GLOBAL w; "
         "LOAD_FALSE; STORE_GLOBAL v; LOAD_NULL; RETURN");
     // A variable is not a constant.
-    EXPECT_EQ(main_of("a = 1\nb = -a\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_GLOBAL a; UNARY -; STORE_GLOBAL b; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("a = print\nb = -a\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; UNARY -; STORE_GLOBAL b; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, integer_literals_wrap_around_and_fixed_literals_do_not_fail) {
@@ -474,9 +474,9 @@ TEST_F(oplCompilerTest, a_bad_escape_is_an_error_at_the_backslash) {
 }
 
 TEST_F(oplCompilerTest, every_binary_operator_has_its_instruction) {
-    EXPECT_EQ(main_of("a = 1\nb = a + 1\nb = a - 1\nb = a * 1\nb = a / 1\nb = a // 1\nb = a % 1\nb = a ** 1\n"
+    EXPECT_EQ(main_of("a = print\nb = a + 1\nb = a - 1\nb = a * 1\nb = a / 1\nb = a // 1\nb = a % 1\nb = a ** 1\n"
         "b = a & 1\nb = a | 1\nb = a ^ 1\nb = a << 1\nb = a >> 1\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; "
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY +; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY -; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY *; STORE_GLOBAL b; "
@@ -489,8 +489,8 @@ TEST_F(oplCompilerTest, every_binary_operator_has_its_instruction) {
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY ^; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY <<; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; BINARY >>; STORE_GLOBAL b; LOAD_NULL; RETURN");
-    EXPECT_EQ(main_of("a = 1\nb = a == 1\nb = a != 1\nb = a < 1\nb = a <= 1\nb = a > 1\nb = a >= 1\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; "
+    EXPECT_EQ(main_of("a = print\nb = a == 1\nb = a != 1\nb = a < 1\nb = a <= 1\nb = a > 1\nb = a >= 1\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 1; EQ; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; NE; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 1; COMPARE <; STORE_GLOBAL b; "
@@ -500,8 +500,8 @@ TEST_F(oplCompilerTest, every_binary_operator_has_its_instruction) {
 }
 
 TEST_F(oplCompilerTest, precedence_decides_the_order_of_the_instructions) {
-    EXPECT_EQ(main_of("a = 1\nb = a + 2 * 3\nc = a % 3 // 2 ** 2\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; "
+    EXPECT_EQ(main_of("a = print\nb = a + 2 * 3\nc = a % 3 // 2 ** 2\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 6; BINARY +; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; LOAD_CONST 3; BINARY %; LOAD_CONST 4; BINARY //; "
         "STORE_GLOBAL c; LOAD_NULL; RETURN");
@@ -509,8 +509,8 @@ TEST_F(oplCompilerTest, precedence_decides_the_order_of_the_instructions) {
 
 TEST_F(oplCompilerTest, and_or_short_circuit_and_give_a_boolean) {
     // The left value stays when it decides, and TO_BOOL turns whichever value is left into a boolean.
-    EXPECT_EQ(main_of("a = 1\nb = 2\nc = a && b\nd = a || b || c\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_CONST 2; STORE_GLOBAL b; "
+    EXPECT_EQ(main_of("a = print\nb = print\nc = a && b\nd = a || b || c\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL print; STORE_GLOBAL b; "
         "LOAD_GLOBAL a; JUMP_IF_FALSE_OR_POP ->7; LOAD_GLOBAL b; TO_BOOL; STORE_GLOBAL c; "
         "LOAD_GLOBAL a; JUMP_IF_TRUE_OR_POP ->12; LOAD_GLOBAL b; TO_BOOL; "
         "JUMP_IF_TRUE_OR_POP ->15; LOAD_GLOBAL c; TO_BOOL; STORE_GLOBAL d; LOAD_NULL; RETURN");
@@ -528,8 +528,8 @@ TEST_F(oplCompilerTest, an_operator_on_constants_is_applied_while_compiling) {
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->constant_count(), 2u);
     // The constant part of an expression is folded inside the rest of it.
-    EXPECT_EQ(main_of("a = 1\nb = a * (60 * 60)\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_GLOBAL a; LOAD_CONST 3600; BINARY *; STORE_GLOBAL b; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("a = print\nb = a * (60 * 60)\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; LOAD_CONST 3600; BINARY *; STORE_GLOBAL b; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, an_operation_that_would_fail_is_left_for_the_run) {
@@ -543,11 +543,42 @@ TEST_F(oplCompilerTest, an_operation_that_would_fail_is_left_for_the_run) {
         "LOAD_CONST 5; LOAD_CONST 0; BINARY %; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
 
+TEST_F(oplCompilerTest, a_known_variable_is_a_constant) {
+    EXPECT_EQ(main_of("a = 2\nb = a * 3\nc = -b\n"),
+        "LOAD_CONST 2; STORE_GLOBAL a; LOAD_CONST 6; STORE_GLOBAL b; LOAD_CONST -6; STORE_GLOBAL c; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("a = 2\na += 3\nb = a\n"),
+        "LOAD_CONST 2; STORE_GLOBAL a; LOAD_CONST 5; STORE_GLOBAL a; LOAD_CONST 5; STORE_GLOBAL b; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of("function f()\n    x = 4\n    print(x)\n    return x * x\nend\n", "f"),
+        "LOAD_CONST 4; STORE_LOCAL 0; LOAD_GLOBAL print; LOAD_CONST 4; CALL 1; POP; LOAD_CONST 16; RETURN; "
+        "LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, a_value_is_followed_through_eight_variables) {
+    std::string source = "v0 = 1\n";
+    for (int i = 1; i <= 9; ++i) {
+        source += "v" + std::to_string(i) + " = v" + std::to_string(i - 1) + " + 1\n";
+    }
+    const std::string text = main_of(source);
+    // v7 is the eighth variable: what is made of it is still folded, and no more.
+    EXPECT_NE(text.find("LOAD_CONST 9; STORE_GLOBAL v8; LOAD_GLOBAL v8; LOAD_CONST 1; BINARY +; STORE_GLOBAL v9"),
+        std::string::npos) << text;
+}
+
+TEST_F(oplCompilerTest, only_the_latest_256_variables_are_known) {
+    std::string source;
+    for (int i = 0; i <= 256; ++i) {
+        source += "v" + std::to_string(i) + " = 1\n";
+    }
+    const std::string text = main_of(source + "a = v0\nb = v256\n");
+    // v0 made room for v256.
+    EXPECT_NE(text.find("LOAD_GLOBAL v0; STORE_GLOBAL a; LOAD_CONST 1; STORE_GLOBAL b"), std::string::npos) << text;
+}
+
 // ---- Assignment ----
 
 TEST_F(oplCompilerTest, a_compound_assignment_is_not_a_plain_assignment_of_a_sum) {
-    EXPECT_EQ(main_of("a = 1\na += 2\na **= 2\na //= 3\na <<= 1\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; "
+    EXPECT_EQ(main_of("a = print\na += 2\na **= 2\na //= 3\na <<= 1\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 2; ASSIGN_OP +; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 2; ASSIGN_OP **; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; LOAD_CONST 3; ASSIGN_OP //; STORE_GLOBAL a; "
@@ -555,8 +586,8 @@ TEST_F(oplCompilerTest, a_compound_assignment_is_not_a_plain_assignment_of_a_sum
 }
 
 TEST_F(oplCompilerTest, logical_compound_assignment_assigns_a_boolean) {
-    EXPECT_EQ(main_of("a = true\na &&= false\na ||= 1\n"),
-        "LOAD_TRUE; STORE_GLOBAL a; "
+    EXPECT_EQ(main_of("a = print\na &&= false\na ||= 1\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; JUMP_IF_FALSE_OR_POP ->5; LOAD_FALSE; TO_BOOL; STORE_GLOBAL a; "
         "LOAD_GLOBAL a; JUMP_IF_TRUE_OR_POP ->10; LOAD_CONST 1; TO_BOOL; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
@@ -595,14 +626,14 @@ TEST_F(oplCompilerTest, calls_and_method_calls) {
 // ---- Control flow ----
 
 TEST_F(oplCompilerTest, if_else_if_else) {
-    EXPECT_EQ(main_of("x = 1\nif x\n    x = 2\nend\n"),
-        "LOAD_CONST 1; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->6; LOAD_CONST 2; STORE_GLOBAL x; "
+    EXPECT_EQ(main_of("x = print\nif x\n    x = 2\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->6; LOAD_CONST 2; STORE_GLOBAL x; "
         "LOAD_NULL; RETURN");
-    EXPECT_EQ(main_of("x = 1\nif x\n    x = 2\nelse\n    x = 3\nend\n"),
-        "LOAD_CONST 1; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->7; LOAD_CONST 2; STORE_GLOBAL x; "
+    EXPECT_EQ(main_of("x = print\nif x\n    x = 2\nelse\n    x = 3\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->7; LOAD_CONST 2; STORE_GLOBAL x; "
         "JUMP ->9; LOAD_CONST 3; STORE_GLOBAL x; LOAD_NULL; RETURN");
-    EXPECT_EQ(main_of("x = 1\nif x == 1\n    x = 2\nelse if x == 2\n    x = 3\nelse if x == 3\n    x = 4\nend\n"),
-        "LOAD_CONST 1; STORE_GLOBAL x; "
+    EXPECT_EQ(main_of("x = print\nif x == 1\n    x = 2\nelse if x == 2\n    x = 3\nelse if x == 3\n    x = 4\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; "
         "LOAD_GLOBAL x; LOAD_CONST 1; EQ; JUMP_IF_FALSE ->9; LOAD_CONST 2; STORE_GLOBAL x; JUMP ->22; "
         "LOAD_GLOBAL x; LOAD_CONST 2; EQ; JUMP_IF_FALSE ->16; LOAD_CONST 3; STORE_GLOBAL x; JUMP ->22; "
         "LOAD_GLOBAL x; LOAD_CONST 3; EQ; JUMP_IF_FALSE ->22; LOAD_CONST 4; STORE_GLOBAL x; "
@@ -729,8 +760,8 @@ TEST_F(oplCompilerTest, a_variable_made_in_a_loop_gets_a_new_cell_in_every_round
 // ---- Scope ----
 
 TEST_F(oplCompilerTest, variables_of_the_outermost_block_are_globals) {
-    EXPECT_EQ(main_of("a = 1\nb = a\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_GLOBAL a; STORE_GLOBAL b; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("a = print\nb = a\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; STORE_GLOBAL b; LOAD_NULL; RETURN");
     // A function reads them by name, and the cell machinery is not used.
     const std::string source = "a = 1\nfunction f()\n    return a\nend\n";
     EXPECT_EQ(func_of(source, "f"), "LOAD_GLOBAL a; RETURN; LOAD_NULL; RETURN");
@@ -751,8 +782,8 @@ TEST_F(oplCompilerTest, a_variable_made_in_a_block_ends_with_the_block) {
 
 TEST_F(oplCompilerTest, a_variable_is_visible_from_the_statement_after_its_first_assignment) {
     // x = y: y is not made yet, so it means a global.
-    EXPECT_EQ(func_of("function f()\n    x = y\n    y = 1\n    return y\nend\n", "f"),
-        "LOAD_GLOBAL y; STORE_LOCAL 0; LOAD_CONST 1; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of("function f()\n    x = y\n    y = print\n    return y\nend\n", "f"),
+        "LOAD_GLOBAL y; STORE_LOCAL 0; LOAD_GLOBAL print; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
     // The same inside g: q is made after g is defined, so g cannot see it.
     const std::string source = "function f()\n    function g()\n        return q\n    end\n    q = 1\n    return g\nend\n";
     EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL q; RETURN; LOAD_NULL; RETURN");
@@ -768,8 +799,8 @@ TEST_F(oplCompilerTest, assignment_in_a_function_never_changes_an_outer_variable
     EXPECT_EQ(func_of("a = 1\nfunction f()\n    a = 2\nend\n", "f"),
         "LOAD_CONST 2; STORE_LOCAL 0; LOAD_NULL; RETURN");
     // Also for the variable of an outer function: g gets its own n, and f's n is not captured.
-    const std::string source = "function f(n)\n    function g()\n        n = 5\n        return n\n    end\n    return g\nend\n";
-    EXPECT_EQ(func_of(source, "g"), "LOAD_CONST 5; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+    const std::string source = "function f(n)\n    function g()\n        n = print\n        return n\n    end\n    return g\nend\n";
+    EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL print; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
     EXPECT_EQ(func_of(source, "f"), "MAKE_FUNCTION g []; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
 }
 
@@ -800,8 +831,8 @@ TEST_F(oplCompilerTest, a_compound_assignment_needs_an_existing_variable) {
 // ---- Classes ----
 
 TEST_F(oplCompilerTest, null_is_loaded_with_its_own_instruction) {
-    EXPECT_EQ(main_of("x = null\nif x == null\n    x = 1\nend\n"),
-        "LOAD_NULL; STORE_GLOBAL x; LOAD_GLOBAL x; LOAD_NULL; EQ; JUMP_IF_FALSE ->8; "
+    EXPECT_EQ(main_of("x = print\nif x == null\n    x = 1\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; LOAD_NULL; EQ; JUMP_IF_FALSE ->8; "
         "LOAD_CONST 1; STORE_GLOBAL x; LOAD_NULL; RETURN");
 }
 
@@ -1027,10 +1058,10 @@ namespace {
 }
 
 TEST_F(oplCompilerTest, every_instruction_has_the_line_it_comes_from) {
-    opl::code* c = compile("a = 1\n\nb = a +\n    2\nprint(\n    a,\n    b)\n");
+    opl::code* c = compile("a = print\n\nb = a +\n    2\nprint(\n    a,\n    b)\n");
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(main_of("a = 1\n\nb = a +\n    2\nprint(\n    a,\n    b)\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; "                                    // line 1
+    EXPECT_EQ(main_of("a = print\n\nb = a +\n    2\nprint(\n    a,\n    b)\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL a; "                                    // line 1
         "LOAD_GLOBAL a; LOAD_CONST 2; BINARY +; STORE_GLOBAL b; "           // lines 3, 4, 3, 3
         "LOAD_GLOBAL print; LOAD_GLOBAL a; LOAD_GLOBAL b; CALL 2; POP; "    // lines 5, 6, 7, 5, 5
         "LOAD_NULL; RETURN");
