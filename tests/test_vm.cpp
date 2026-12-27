@@ -1072,3 +1072,41 @@ TEST_F(oplVmTest, list_items_survive_the_collections) {
     EXPECT_EQ(run("a = []\ni = 0\nwhile i < 5000\na.append([i, \"x\"])\ni += 1\nend\nprint(a[0], a[4999])\n"),
         "[0, \"x\"] [4999, \"x\"]\n");
 }
+
+TEST_F(oplVmTest, a_global_is_the_same_variable_however_it_is_reached) {
+    // The second print uses the places that the first one found, after many more
+    // globals have made the table of the vm grow.
+    std::string more;
+    for (int i = 0; i < 2000; ++i) {
+        more += "g" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    }
+    EXPECT_EQ(run("x = 1\nfunction get()\nreturn x\nend\nprint(get(), x)\n"
+        + more + "x += 1\nprint(get(), x, g1999)\n"),
+        "1 1\n2 2 1999\n");
+}
+
+TEST_F(oplVmTest, code_that_two_vms_run_uses_the_globals_of_the_one_that_runs_it) {
+    opl::lexer lex("n = n + 1\nprint(n)\n");
+    lex.scan();
+    opl::parser par(lex);
+    ASSERT_TRUE(par.parse());
+    opl::compiler comp(vm, lex, par);
+    ASSERT_TRUE(comp.compile());
+    opl::vm other;
+    other.set_output([](const char* text, size_t size, void* user) {
+        static_cast<std::string*>(user)->append(text, size);
+    }, &out);
+    vm.set_global("n", vm.heap().make<opl::integer>(1));
+    other.set_global("n", other.heap().make<opl::integer>(100));
+    ASSERT_TRUE(vm.run(comp.result()));
+    ASSERT_TRUE(other.run(comp.result()));
+    ASSERT_TRUE(vm.run(comp.result()));
+    EXPECT_EQ(out, "2\n101\n3\n");
+}
+
+TEST_F(oplVmTest, one_place_in_the_code_can_meet_members_of_several_classes) {
+    EXPECT_EQ(run("class A\npublic:\nx\nfunction init()\nthis.x = 1\nend\nfunction f()\nreturn \"A\"\nend\nend\n"
+        "class B\npublic:\ny\nx\nfunction init()\nthis.x = 2\nend\nfunction f()\nreturn \"B\"\nend\nend\n"
+        "a = [new A(), new B()]\ni = 0\nwhile i < 4\no = a[i % 2]\nprint(o.f(), o.x)\ni += 1\nend\n"),
+        "A 1\nB 2\nA 1\nB 2\n");
+}

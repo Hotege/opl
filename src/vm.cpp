@@ -36,6 +36,7 @@
 
 #include "object/util.h"
 
+#include <atomic>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -57,6 +58,12 @@ namespace opl {
             m.write("\n", 1);
             return null::get();
         }
+    }
+
+    namespace {
+        // Numbers the vms from 1. Unlike an address, a number is never used
+        // again, so a code object cannot take the cache of a dead vm for its own.
+        std::atomic<uint64_t> next_vm_id{ 1 };
     }
 
     // Internal state of the vm (the pimpl implementation class).
@@ -89,7 +96,10 @@ namespace opl {
 
         vm& owner;
         gc heap;
+        // Code objects keep pointers to the values: an element of this map never
+        // moves, and no global is ever removed.
         std::unordered_map<std::string, object*> globals;
+        const uint64_t id = next_vm_id++;
         std::unique_ptr<object*[]> stack;       // not initialized: see ensure_stack()
         size_t sp = 0;                          // the next free slot
         std::vector<frame> frames;
@@ -165,6 +175,28 @@ namespace opl {
                 text += std::string(" in ") + f.body->file();
             }
             trace.push_back(text);
+        }
+
+        // The place of the global that a name of body means, or nullptr if there
+        // is no such global. With create, a missing one is made, and the caller
+        // must assign it.
+        object** global_slot(code* body, size_t name, bool create) {
+            object** slot = body->cached_global(id, name);
+            if (slot) {
+                return slot;
+            }
+            const char* text = body->get_name(name);
+            if (create) {
+                slot = &globals[text];
+            } else {
+                const auto it = globals.find(text);
+                if (it == globals.end()) {
+                    return nullptr;
+                }
+                slot = &it->second;
+            }
+            body->cache_global(id, name, slot);
+            return slot;
         }
 
         // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
@@ -251,17 +283,17 @@ namespace opl {
                         break;
                     }
                     case opcode::_load_global: {
-                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t name = read_u16(ip);
                         ip += 2;
-                        const auto it = globals.find(name);
-                        if (it == globals.end()) {
-                            tools::fail("undefined variable '%s'", name);
+                        object** slot = global_slot(f->body, name, false);
+                        if (!slot) {
+                            tools::fail("undefined variable '%s'", f->body->get_name(name));
                         }
-                        stack[sp++] = it->second;
+                        stack[sp++] = *slot;
                         break;
                     }
                     case opcode::_store_global:
-                        globals[f->body->get_name(read_u16(ip))] = stack[--sp];
+                        *global_slot(f->body, read_u16(ip), true) = stack[--sp];
                         ip += 2;
                         break;
                     case opcode::_load_this:

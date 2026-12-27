@@ -10,6 +10,7 @@
 
 #include "util.h"
 
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,11 @@ namespace opl {
         class_object* base = nullptr;
         // Every member, those of the base classes included.
         std::unordered_map<std::string, class_object::member> members;
+        // The entry of members that was last found for a name at an address.
+        // The vm asks with the same address every time, the one of the name in
+        // the code, so a lookup need not make a string and hash it.
+        using entry = std::unordered_map<std::string, class_object::member>::value_type;
+        std::unordered_map<const char*, const entry*> found;
         std::vector<object*> statics;   // the static fields that this class declares
         size_t field_total = 0;         // the slots of an instance
     };
@@ -55,8 +61,18 @@ namespace opl {
         return impl->field_total;
     }
     const class_object::member* class_object::find(const char* name) const {
+        // The text is compared too: code that was freed can have left its
+        // address to a different name. An entry of members never moves.
+        const auto cached = impl->found.find(name);
+        if (cached != impl->found.end() && std::strcmp(cached->second->first.c_str(), name) == 0) {
+            return &cached->second->second;
+        }
         const auto it = impl->members.find(name);
-        return it == impl->members.end() ? nullptr : &it->second;
+        if (it == impl->members.end()) {
+            return nullptr;
+        }
+        impl->found[name] = &*it;
+        return &it->second;
     }
 
     void class_object::add_field(const char* name, member_access access) {

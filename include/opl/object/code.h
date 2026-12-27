@@ -126,6 +126,13 @@ namespace opl {
         const char* type_name() const override;
         void trace(gc& g) override;                 // every constant
     private:
+        friend class _vm;
+        // Where the vm with this number keeps the global variable that a name
+        // means, or nullptr if it has not looked it up yet. The vm caches it
+        // here, so that only the first access to a global searches by name.
+        object** cached_global(uint64_t vm_id, size_t name) const;
+        void cache_global(uint64_t vm_id, size_t name, object** slot);
+
         class _code* impl;      // pimpl: the actual state is defined in code.cpp
     };
 }

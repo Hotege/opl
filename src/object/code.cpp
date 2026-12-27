@@ -24,6 +24,9 @@ namespace opl {
         std::vector<std::string> parameters;
         size_t locals = 0;
         size_t stack = 0;
+        // Places of global variables by name index, in the vm numbered globals_of.
+        uint64_t globals_of = 0;
+        std::vector<object**> globals;
         // (offset, line) records, by increasing offset.
         std::vector<std::pair<size_t, size_t>> lines;
     };
@@ -89,6 +92,19 @@ namespace opl {
     }
     size_t code::name_count() const {
         return impl->names.size();
+    }
+    object** code::cached_global(uint64_t vm_id, size_t name) const {
+        return impl->globals_of == vm_id && name < impl->globals.size() ? impl->globals[name] : nullptr;
+    }
+    void code::cache_global(uint64_t vm_id, size_t name, object** slot) {
+        if (impl->globals_of != vm_id) {
+            impl->globals.clear();          // another vm ran this code before
+            impl->globals_of = vm_id;
+        }
+        if (name >= impl->globals.size()) {
+            impl->globals.resize(impl->names.size(), nullptr);
+        }
+        impl->globals[name] = slot;
     }
     void code::add_parameter(const char* name) {
         impl->parameters.push_back(name ? name : "");

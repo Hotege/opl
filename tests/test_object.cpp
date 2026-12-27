@@ -1333,3 +1333,20 @@ TEST_F(oplClassTest, instances_that_refer_to_each_other_are_freed_together) {
     vm.heap().collect(nullptr, 0);
     EXPECT_EQ(vm.heap().count(), 0u);
 }
+
+TEST_F(oplClassTest, a_member_is_found_by_its_text_and_not_by_the_address_of_the_name) {
+    opl::class_object* a = make_class("A");
+    a->add_field("first", opl::member_access::_public);
+    a->add_field("second", opl::member_access::_public);
+    char name[16] = "first";
+    const opl::class_object::member* first = a->find(name);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(a->find(name), first);
+    std::strcpy(name, "second");
+    ASSERT_NE(a->find(name), nullptr);
+    EXPECT_EQ(a->find(name)->index, 1u);
+    std::strcpy(name, "third");
+    EXPECT_EQ(a->find(name), nullptr);
+    std::strcpy(name, "first");
+    EXPECT_EQ(a->find(name), first);
+}
