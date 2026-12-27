@@ -20,7 +20,10 @@
  * known number, boolean or null, and takes them for constants where nothing can
  * have changed them.
  *
- * Both passes recurse on the syntax tree, whose depth the parser limits. An
+ * Both passes recurse on the syntax tree. The parser limits how deep it nests
+ * blocks and subexpressions, but not the chains that it builds in a loop, such
+ * as a + b + c, f()(), a[0][0] or a.x.x. Those are deep through the first child
+ * only, and the passes walk down that child with a loop, not by recursion. An
  * error is thrown as compile_error and caught in _compiler::run(), so the
  * exception never leaves the library.
  */
@@ -485,8 +488,16 @@ namespace opl {
                 }
                 bindings[id] = existing(v);
             }
+            // The first child of these is followed with a loop, since a chain of
+            // them can be of any depth.
             void analyze_expr(size_t id) {
-                const parser::node n = s.node_of(id);
+                std::vector<size_t> chain;
+                parser::node n = s.node_of(id);
+                while (n.type == nt::_binary || n.type == nt::_call || n.type == nt::_index || n.type == nt::_member) {
+                    chain.push_back(id);
+                    id = s.child_of(id, 0);
+                    n = s.node_of(id);
+                }
                 switch (n.type) {
                 case nt::_name:
                     bindings[id] = resolve_read(s.text_of(n.token), s.pos_of(id));
@@ -504,12 +515,19 @@ namespace opl {
                     }
                     break;
                 default:
-                    // _unary, _binary, _call, _new, _index, _member, _dict and _list: every child is an
-                    // expression. For a _member the child is the object, the name is not one.
+                    // _unary, _new, _dict and _list: every child is an expression.
                     for (size_t i = 0; i < n.child_count; ++i) {
                         analyze_expr(s.child_of(id, i));
                     }
                     break;
+                }
+                // The other children, from the bottom of the chain up, which is
+                // the order of the source. The name of a _member is not a child.
+                for (size_t i = chain.size(); i-- > 0;) {
+                    const size_t count = s.node_of(chain[i]).child_count;
+                    for (size_t c = 1; c < count; ++c) {
+                        analyze_expr(s.child_of(chain[i], c));
+                    }
                 }
             }
         };
@@ -1243,6 +1261,32 @@ namespace opl {
             // like 1 // 0, is not a constant: it is compiled as it is written, so
             // the error happens when, and if, the program gets there.
             constant evaluate(size_t id) {
+                // Down the left operands, to the first node that is not a binary
+                // operator or whose value is already there.
+                std::vector<size_t> chain;
+                while (s.node_of(id).type == nt::_binary && folded.count(id) == 0) {
+                    chain.push_back(id);
+                    id = s.child_of(id, 0);
+                }
+                constant result = evaluate_operand(id);
+                for (size_t i = chain.size(); i-- > 0;) {
+                    const size_t node = chain[i];
+                    const constant left = result;
+                    result = {};
+                    if (left.value) {
+                        const constant right = evaluate(s.child_of(node, 1));
+                        if (right.value) {
+                            const tt op = s.token_at(s.node_of(node).token).type;
+                            result = { apply_binary(op, left.value, right.value),
+                                std::max(left.depth, right.depth) };
+                        }
+                    }
+                    folded[node] = result;
+                }
+                return result;
+            }
+            // The same for a node that evaluate() does not walk down from.
+            constant evaluate_operand(size_t id) {
                 const parser::node n = s.node_of(id);
                 if (n.type == nt::_literal) {
                     return { literal_value(n), 0 };
@@ -1261,19 +1305,10 @@ namespace opl {
                 if (it != folded.end()) {
                     return it->second;
                 }
-                constant result;
-                const tt op = s.token_at(n.token).type;
-                const constant left = evaluate(s.child_of(id, 0));
-                if (left.value) {
-                    if (n.type == nt::_unary) {
-                        result = { apply_unary(op, left.value), left.depth };
-                    } else {
-                        const constant right = evaluate(s.child_of(id, 1));
-                        if (right.value) {
-                            result = { apply_binary(op, left.value, right.value),
-                                std::max(left.depth, right.depth) };
-                        }
-                    }
+                constant result;                // of a _unary: a _binary is in folded
+                const constant operand = evaluate(s.child_of(id, 0));
+                if (operand.value) {
+                    result = { apply_unary(s.token_at(n.token).type, operand.value), operand.depth };
                 }
                 folded[id] = result;
                 return result;
@@ -1387,7 +1422,22 @@ namespace opl {
             }
 
             // ---- Expressions: each leaves exactly one value on the stack ----
+            // A binary operator, call, subscript or member access is written after
+            // its first operand. That operand is reached with a loop, since a
+            // chain of them can be of any depth.
             void gen_expr(size_t id) {
+                std::vector<size_t> chain;
+                for (size_t first = gen_start(id); first != NONE; first = gen_start(id)) {
+                    chain.push_back(id);
+                    id = first;
+                }
+                for (size_t i = chain.size(); i-- > 0;) {
+                    gen_finish(chain[i]);
+                }
+            }
+            // Writes the expression, or returns the operand that must be written
+            // before gen_finish() can write the rest of it.
+            size_t gen_start(size_t id) {
                 const parser::node n = s.node_of(id);
                 const size_t pos = s.pos_of(id);
                 mark(id);
@@ -1405,12 +1455,11 @@ namespace opl {
                     } else if (n.type == nt::_unary) {
                         gen_unary(id);
                     } else {
-                        gen_binary(id);
+                        return s.child_of(id, 0);
                     }
                     break;
                 case nt::_call:
-                    gen_call(id);
-                    break;
+                    return call_operand(id);
                 case nt::_this:
                     load_var(sc.bindings[id], "this", pos);
                     break;
@@ -1421,16 +1470,8 @@ namespace opl {
                     gen_super_call(id);
                     break;
                 case nt::_index:
-                    gen_expr(s.child_of(id, 0));
-                    gen_expr(s.child_of(id, 1));
-                    mark(id);
-                    emit(opcode::_get_index, pos);
-                    break;
                 case nt::_member:
-                    gen_expr(s.child_of(id, 0));
-                    mark(id);
-                    emit_u16(opcode::_get_attr, name_index(s.text_of(n.token), pos), pos);
-                    break;
+                    return s.child_of(id, 0);
                 case nt::_dict: {
                     const size_t pairs = n.child_count / 2;
                     if (pairs >= MAX_ENTRIES) {
@@ -1456,6 +1497,28 @@ namespace opl {
                 default:
                     fail("Internal error: unexpected node in an expression", pos);
                 }
+                return NONE;
+            }
+            void gen_finish(size_t id) {
+                const parser::node n = s.node_of(id);
+                const size_t pos = s.pos_of(id);
+                switch (n.type) {
+                case nt::_binary:
+                    gen_binary(id);
+                    break;
+                case nt::_call:
+                    gen_call(id);
+                    break;
+                case nt::_index:
+                    gen_expr(s.child_of(id, 1));
+                    mark(id);
+                    emit(opcode::_get_index, pos);
+                    break;
+                default:    // _member
+                    mark(id);
+                    emit_u16(opcode::_get_attr, name_index(s.text_of(n.token), pos), pos);
+                    break;
+                }
             }
             void gen_unary(size_t id) {
                 const parser::node n = s.node_of(id);
@@ -1475,13 +1538,11 @@ namespace opl {
                 const parser::node n = s.node_of(id);
                 const size_t pos = s.pos_of(id);
                 const tt op = s.token_at(n.token).type;
-                const size_t left = s.child_of(id, 0);
                 const size_t right = s.child_of(id, 1);
 
                 if (op == tt::_and || op == tt::_or) {
                     //   left; JUMP_IF_x_OR_POP end; right
                     // end: TO_BOOL
-                    gen_expr(left);
                     mark(id);
                     const size_t end = emit_jump(
                         op == tt::_and ? opcode::_jump_if_false_or_pop : opcode::_jump_if_true_or_pop, pos);
@@ -1490,7 +1551,6 @@ namespace opl {
                     emit(opcode::_to_bool, pos);
                     return;
                 }
-                gen_expr(left);
                 gen_expr(right);
                 mark(id);
                 binary_op bop = binary_op::_add;
@@ -1540,35 +1600,33 @@ namespace opl {
                     static_cast<uint8_t>(argc) }, pos);
                 forget_globals();
             }
+            // What a call needs first: the object of x.name(args), else the callee.
+            size_t call_operand(size_t id) {
+                if (s.node_of(id).child_count - 1 > MAX_BYTE) {
+                    fail("Too many arguments in a call", s.pos_of(id));
+                }
+                const size_t callee = s.child_of(id, 0);
+                return s.node_of(callee).type == nt::_member ? s.child_of(callee, 0) : callee;
+            }
+            // The arguments and the instruction, after call_operand().
             void gen_call(size_t id) {
                 const parser::node n = s.node_of(id);
                 const size_t pos = s.pos_of(id);
                 const size_t argc = n.child_count - 1;
-                if (argc > MAX_BYTE) {
-                    fail("Too many arguments in a call", pos);
-                }
-                const size_t callee = s.child_of(id, 0);
-                const parser::node c = s.node_of(callee);
-                if (c.type == nt::_member) {
-                    // x.name(args): a method call. The name is not looked up as a variable.
-                    gen_expr(s.child_of(callee, 0));
-                    for (size_t i = 1; i <= argc; ++i) {
-                        gen_expr(s.child_of(id, i));
-                    }
-                    mark(id);
-                    const size_t name = name_index(s.text_of(c.token), pos);
-                    emit_bytes({ static_cast<uint8_t>(opcode::_call_method),
-                        static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
-                        static_cast<uint8_t>(argc) }, pos);
-                    forget_globals();
-                    return;
-                }
-                gen_expr(callee);
+                const parser::node c = s.node_of(s.child_of(id, 0));
                 for (size_t i = 1; i <= argc; ++i) {
                     gen_expr(s.child_of(id, i));
                 }
                 mark(id);
-                emit_u8(opcode::_call, argc, pos);
+                if (c.type == nt::_member) {
+                    // x.name(args): a method call. The name is not looked up as a variable.
+                    const size_t name = name_index(s.text_of(c.token), pos);
+                    emit_bytes({ static_cast<uint8_t>(opcode::_call_method),
+                        static_cast<uint8_t>(name & 0xff), static_cast<uint8_t>(name >> 8),
+                        static_cast<uint8_t>(argc) }, pos);
+                } else {
+                    emit_u8(opcode::_call, argc, pos);
+                }
                 forget_globals();
             }
         };

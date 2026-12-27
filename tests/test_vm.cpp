@@ -1177,3 +1177,24 @@ TEST_F(oplVmTest, an_outer_variable_and_a_string_are_never_taken_for_known) {
     EXPECT_EQ(run("s = \"ab\"\nt = s\nt += \"c\"\nu = s + \"d\"\ns[0] = \"x\"\nprint(s, t, u)\n"),
         "xbc xbc abcd\n");
 }
+
+// The parser builds these chains in a loop, so no limit on nesting applies to them.
+TEST_F(oplVmTest, a_very_long_chain_does_not_exhaust_the_stack) {
+    const auto repeat = [](const std::string& part, size_t times) {
+        std::string text;
+        text.reserve(part.size() * times);
+        for (size_t i = 0; i < times; ++i) {
+            text += part;
+        }
+        return text;
+    };
+    constexpr size_t N = 200000;
+    EXPECT_EQ(run("a = 1\nprint(a" + repeat(" + a", N) + ")"), "200001\n");
+    EXPECT_EQ(run("print(1" + repeat(" + 1", N) + ")"), "200001\n");
+    EXPECT_EQ(run("a = true\nprint(a" + repeat(" && a", N) + ")"), "true\n");
+    EXPECT_EQ(run("a = [0]\na[0] = a\nb = a" + repeat("[0]", N) + "\nprint(b == a)"), "true\n");
+    EXPECT_EQ(run("function f()\n  return f\nend\nb = f" + repeat("()", N) + "\nprint(b == f)"), "true\n");
+    EXPECT_EQ(run("class A\npublic:\n  x\n  function me()\n    return this\n  end\nend\n"
+        "a = new A()\na.x = a\nb = a" + repeat(".x.me()", N) + "\na" + repeat(".x", N) + ".x = 2\nprint(a.x, b)"),
+        "2 <A object>\n");
+}
