@@ -40,8 +40,17 @@ namespace opl {
         T* make(Args&&... args) {
             T* o = new T(std::forward<Args>(args)...);
             link(o);
+            account(o->memory_size());
             return o;
         }
+        /**
+         * @brief An integer with this value: what + and the other operators
+         *        give. Use it rather than make<integer>().
+         *
+         * Integers are immutable, so a small one is made once and then shared,
+         * and the memory of one that was freed is used again.
+         */
+        integer* make_integer(int64_t value);
         /**
          * @brief Marks an object as reachable and queues it to be traced.
          *
@@ -52,7 +61,13 @@ namespace opl {
         /** @brief Number of objects that are alive. */
         size_t count() const;
         /**
-         * @brief Whether enough objects were made since the last collection to
+         * @brief Tells the collector that the contents of an object grew by
+         *        about this many bytes, so that a program that makes few but
+         *        large objects is collected too.
+         */
+        void account(size_t added);
+        /**
+         * @brief Whether enough objects or bytes were made since the last collection to
          *        make another one worthwhile. Only a hint.
          */
         bool should_collect() const;

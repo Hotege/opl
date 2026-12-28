@@ -8,7 +8,7 @@
 #include <opl/vm.h>
 
 namespace opl {
-    boolean::boolean(bool _value) : val(_value) {
+    boolean::boolean(bool _value) : object(object_type::_boolean), val(_value) {
     }
     boolean* boolean::get(bool _value) {
         // Local statics: made on first use, so there is no order problem with

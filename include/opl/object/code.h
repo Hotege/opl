@@ -32,6 +32,8 @@ namespace opl {
      */
     class OPL_EXPORT code final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_code;
+
         /**
          * @param _name Name of the function, "<main>" for the program. Copied.
          */

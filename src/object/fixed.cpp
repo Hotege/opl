@@ -15,10 +15,7 @@
 #include <string>
 
 namespace opl {
-    fixed::fixed(double _value) : val(_value) {
-    }
-    double fixed::value() const {
-        return val;
+    fixed::fixed(double _value) : object(object_type::_fixed), val(_value) {
     }
     const char* fixed::type_name() const {
         return "fixed";
@@ -37,16 +34,16 @@ namespace opl {
         return std::hash<double>()(val);
     }
     bool fixed::equals(const object* rhs) const {
-        if (auto f = dynamic_cast<const fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             return val == f->val;       // IEEE: NaN is not equal to anything
         }
-        if (auto i = dynamic_cast<const integer*>(rhs)) {
+        if (auto i = object_cast<integer>(rhs)) {
             return tools::compare_int_double(i->value(), val) == 0;
         }
         return false;
     }
     bool fixed::eql(const object* rhs) const {
-        auto f = dynamic_cast<const fixed*>(rhs);
+        auto f = object_cast<fixed>(rhs);
         if (!f) {
             return false;
         }
@@ -66,9 +63,9 @@ namespace opl {
     }
     object* fixed::binary(vm& m, binary_op op, object* rhs) {
         double b = 0.0;
-        if (auto f = dynamic_cast<fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             b = f->val;
-        } else if (auto i = dynamic_cast<integer*>(rhs)) {
+        } else if (auto i = object_cast<integer>(rhs)) {
             b = static_cast<double>(i->value());
         } else {
             return object::binary(m, op, rhs);
@@ -88,12 +85,12 @@ namespace opl {
         }
     }
     bool fixed::compare(compare_op op, const object* rhs) const {
-        if (auto f = dynamic_cast<const fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             return tools::satisfies(op, std::isnan(val) || std::isnan(f->val)
                 ? tools::UNORDERED
                 : (val < f->val ? -1 : (val > f->val ? 1 : 0)));
         }
-        if (auto i = dynamic_cast<const integer*>(rhs)) {
+        if (auto i = object_cast<integer>(rhs)) {
             // Exact, and the sign flips because the operands are swapped.
             int c = tools::compare_int_double(i->value(), val);
             return tools::satisfies(op, c == tools::UNORDERED ? c : -c);

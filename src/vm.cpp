@@ -22,6 +22,7 @@
 
 #include <opl/vm.h>
 #include <opl/opcode.h>
+#include <opl/object/integer.h>
 #include <opl/object/function.h>      // first: it forward-declares code and cell
 #include <opl/object/boolean.h>
 #include <opl/object/cell.h>
@@ -199,6 +200,38 @@ namespace opl {
             return slot;
         }
 
+        // a op b for the common operators on two integers, or nullptr for
+        // everything else, which the objects themselves handle.
+        object* integer_result(binary_op op, const object* lhs, const object* rhs) {
+            const integer* a = object_cast<integer>(lhs);
+            const integer* b = object_cast<integer>(rhs);
+            if (!a || !b) {
+                return nullptr;
+            }
+            // In uint64_t, which wraps, as integer::binary does.
+            const uint64_t x = static_cast<uint64_t>(a->value());
+            const uint64_t y = static_cast<uint64_t>(b->value());
+            uint64_t result = 0;
+            switch (op) {
+            case binary_op::_add:   result = x + y; break;
+            case binary_op::_sub:   result = x - y; break;
+            case binary_op::_mul:   result = x * y; break;
+            case binary_op::_b_and: result = x & y; break;
+            case binary_op::_b_or:  result = x | y; break;
+            case binary_op::_b_xor: result = x ^ y; break;
+            default:                return nullptr;
+            }
+            return heap.make_integer(static_cast<int64_t>(result));
+        }
+        static bool compare_integers(compare_op op, int64_t a, int64_t b) {
+            switch (op) {
+            case compare_op::_lt: return a < b;
+            case compare_op::_le: return a <= b;
+            case compare_op::_gt: return a > b;
+            default:              return a >= b;
+            }
+        }
+
         // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
         // The frames of that call are all gone then, and so are its stack slots.
         object* execute(size_t stop_depth) {
@@ -315,13 +348,15 @@ namespace opl {
                     case opcode::_binary: {
                         const binary_op op = static_cast<binary_op>(*ip++);
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = stack[sp - 1]->binary(m, op, rhs);
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->binary(m, op, rhs);
                         break;
                     }
                     case opcode::_assign_op: {
                         const binary_op op = static_cast<binary_op>(*ip++);
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = stack[sp - 1]->assign_op(m, op, rhs);
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->assign_op(m, op, rhs);
                         break;
                     }
                     case opcode::_eq: {
@@ -337,7 +372,20 @@ namespace opl {
                     case opcode::_compare: {
                         const compare_op op = static_cast<compare_op>(*ip++);
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = boolean::get(stack[sp - 1]->compare(op, rhs));
+                        const integer* a = object_cast<integer>(stack[sp - 1]);
+                        const integer* b = object_cast<integer>(rhs);
+                        const bool r = a && b
+                            ? compare_integers(op, a->value(), b->value())
+                            : stack[sp - 1]->compare(op, rhs);
+                        // A test is a comparison and a jump: do both at once, so
+                        // that no boolean goes through the stack. Code ends with
+                        // RETURN, so there is always a next instruction.
+                        if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
+                            sp--;
+                            ip = r ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
+                        } else {
+                            stack[sp - 1] = boolean::get(r);
+                        }
                         break;
                     }
 
@@ -362,6 +410,7 @@ namespace opl {
                         for (size_t i = 0; i < count; ++i) {
                             l->append(items[i]);
                         }
+                        heap.account(l->memory_size());
                         sp -= count;
                         stack[sp++] = l;
                         break;
@@ -409,7 +458,7 @@ namespace opl {
                     case opcode::_call: {
                         const size_t argc = *ip++;
                         object* callee = stack[sp - argc - 1];
-                        if (function* fn = dynamic_cast<function*>(callee)) {
+                        if (function* fn = object_cast<function>(callee)) {
                             maybe_collect();
                             f->ip = ip;
                             enter(fn->body(), fn, argc);
@@ -462,7 +511,7 @@ namespace opl {
                     }
                     case opcode::_new: {
                         const size_t argc = *ip++;
-                        class_object* cls = dynamic_cast<class_object*>(stack[sp - argc - 1]);
+                        class_object* cls = object_cast<class_object>(stack[sp - argc - 1]);
                         if (!cls) {
                             tools::fail("'%s' object is not a class", stack[sp - argc - 1]->type_name());
                         }
@@ -517,7 +566,7 @@ namespace opl {
                         class_object* base = nullptr;
                         size_t next = 0;
                         if (has_base) {
-                            base = dynamic_cast<class_object*>(items[next++]);
+                            base = object_cast<class_object>(items[next++]);
                             if (!base) {
                                 tools::fail("'%s' object cannot be a base class", items[0]->type_name());
                             }
@@ -593,6 +642,11 @@ namespace opl {
                     case opcode::_jump_if_false: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
                         ip = stack[--sp]->truthy() ? ip + 4 : target;
+                        break;
+                    }
+                    case opcode::_jump_if_true: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        ip = stack[--sp]->truthy() ? target : ip + 4;
                         break;
                     }
                     case opcode::_jump_if_false_or_pop: {

@@ -25,7 +25,7 @@ namespace opl {
     namespace {
         // The index of a string subscript, which must be an integer in range.
         size_t check_index(const string& s, object* key) {
-            auto i = dynamic_cast<integer*>(key);
+            auto i = object_cast<integer>(key);
             if (!i) {
                 tools::fail("string indices must be integers, not '%s'", key->type_name());
             }
@@ -43,12 +43,12 @@ namespace opl {
         }
     }
 
-    string::string(const char* _data) : impl(new _string()) {
+    string::string(const char* _data) : object(object_type::_string), impl(new _string()) {
         if (_data) {
             impl->bytes = _data;
         }
     }
-    string::string(const char* _data, size_t _size) : impl(new _string()) {
+    string::string(const char* _data, size_t _size) : object(object_type::_string), impl(new _string()) {
         if (_data) {
             impl->bytes.assign(_data, _size);
         }
@@ -78,6 +78,9 @@ namespace opl {
             impl->bytes.append(_data, _size);
         }
     }
+    size_t string::memory_size() const {
+        return impl->bytes.capacity();
+    }
     const char* string::type_name() const {
         return "string";
     }
@@ -88,7 +91,7 @@ namespace opl {
         return std::hash<std::string_view>()(impl->bytes);
     }
     bool string::equals(const object* rhs) const {
-        auto s = dynamic_cast<const string*>(rhs);
+        auto s = object_cast<string>(rhs);
         return s && impl->bytes == s->impl->bytes;
     }
     bool string::eql(const object* rhs) const {
@@ -98,26 +101,28 @@ namespace opl {
         return m.heap().make<string>(data(), size());
     }
     object* string::binary(vm& m, binary_op op, object* rhs) {
-        auto s = dynamic_cast<string*>(rhs);
+        auto s = object_cast<string>(rhs);
         if (op != binary_op::_add || !s) {
             return object::binary(m, op, rhs);
         }
         string* result = m.heap().make<string>(data(), size());
         result->append(s->data(), s->size());
+        m.heap().account(s->size());
         return result;
     }
     object* string::assign_op(vm& m, binary_op op, object* rhs) {
-        auto s = dynamic_cast<string*>(rhs);
+        auto s = object_cast<string>(rhs);
         if (op != binary_op::_add || !s) {
             // Not an append: the default turns it into binary(), which gives
             // the error for a wrong operand.
             return object::assign_op(m, op, rhs);
         }
+        m.heap().account(s->size());        // before the append: s may be this
         append(s->data(), s->size());
         return this;
     }
     bool string::compare(compare_op op, const object* rhs) const {
-        auto s = dynamic_cast<const string*>(rhs);
+        auto s = object_cast<string>(rhs);
         if (!s) {
             return object::compare(op, rhs);
         }
@@ -135,7 +140,7 @@ namespace opl {
     }
     void string::set_index(vm&, object* key, object* value) {
         const size_t i = check_index(*this, key);
-        auto s = dynamic_cast<string*>(value);
+        auto s = object_cast<string>(value);
         if (!s) {
             tools::fail("a string item must be assigned a string, not '%s'", value->type_name());
         }
@@ -149,7 +154,7 @@ namespace opl {
     object* string::call_method(vm& m, const char* name, object** args, size_t argc) {
         if (std::strcmp(name, "size") == 0) {
             check_no_arguments(name, argc);
-            return m.heap().make<integer>(static_cast<int64_t>(size()));
+            return m.heap().make_integer(static_cast<int64_t>(size()));
         }
         if (std::strcmp(name, "clear") == 0) {
             check_no_arguments(name, argc);

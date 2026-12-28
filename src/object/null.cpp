@@ -8,7 +8,7 @@
 #include <opl/vm.h>
 
 namespace opl {
-    null::null() {
+    null::null() : object(object_type::_null) {
     }
     null* null::get() {
         static null instance;

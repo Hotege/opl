@@ -30,7 +30,7 @@ namespace opl {
         }
         // The position that key names. It must be an integer below limit.
         size_t check_index(const object* key, size_t limit) {
-            auto i = dynamic_cast<const integer*>(key);
+            auto i = object_cast<integer>(key);
             if (!i) {
                 tools::fail("list index must be an integer, not '%s'", key->type_name());
             }
@@ -42,7 +42,7 @@ namespace opl {
         }
     }
 
-    list::list() : impl(new _list()) {
+    list::list() : object(object_type::_list), impl(new _list()) {
     }
     list::~list() {
         delete impl;
@@ -56,6 +56,9 @@ namespace opl {
     void list::append(object* value) {
         impl->items.push_back(value);
     }
+    size_t list::memory_size() const {
+        return impl->items.capacity() * sizeof(object*);
+    }
     const char* list::type_name() const {
         return "list";
     }
@@ -66,7 +69,7 @@ namespace opl {
         tools::fail("unhashable type: 'list'");
     }
     bool list::equals(const object* rhs) const {
-        auto other = dynamic_cast<const list*>(rhs);
+        auto other = object_cast<list>(rhs);
         if (!other) {
             return false;
         }
@@ -109,17 +112,19 @@ namespace opl {
     object* list::call_method(vm& m, const char* name, object** args, size_t argc) {
         if (std::strcmp(name, "size") == 0) {
             check_arguments(name, argc, 0);
-            return m.heap().make<integer>(static_cast<int64_t>(size()));
+            return m.heap().make_integer(static_cast<int64_t>(size()));
         }
         if (std::strcmp(name, "append") == 0) {
             check_arguments(name, argc, 1);
             append(args[0]);
+            m.heap().account(sizeof(object*));
             return null::get();
         }
         if (std::strcmp(name, "insert") == 0) {
             check_arguments(name, argc, 2);
             const size_t i = check_index(args[0], size() + 1);
             impl->items.insert(impl->items.begin() + i, args[1]);
+            m.heap().account(sizeof(object*));
             return null::get();
         }
         if (std::strcmp(name, "pop") == 0) {

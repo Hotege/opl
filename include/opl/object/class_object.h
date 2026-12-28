@@ -59,6 +59,8 @@ namespace opl {
      */
     class OPL_EXPORT class_object final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_class_object;
+
         /** @brief One entry of the member table. */
         struct member {
             member_kind kind;

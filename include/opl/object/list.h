@@ -38,6 +38,8 @@ namespace opl {
      */
     class OPL_EXPORT list final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_list;
+
         list();
         ~list() override;
 
@@ -49,6 +51,7 @@ namespace opl {
         void append(object* value);
 
         const char* type_name() const override;
+        size_t memory_size() const override;
         bool truthy() const override;               // false when empty
         size_t hash() const override;               // always throws
         bool equals(const object* rhs) const override;

@@ -18,6 +18,8 @@ namespace opl {
      */
     class OPL_EXPORT native_function final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_native_function;
+
         /**
          * @brief Signature of the C++ function.
          *

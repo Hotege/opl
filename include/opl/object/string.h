@@ -38,6 +38,8 @@ namespace opl {
      */
     class OPL_EXPORT string final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_string;
+
         /** @brief Copies a null-terminated text. nullptr is the empty string. */
         explicit string(const char* _data);
         /** @brief Copies size bytes, which may contain '\0'. */
@@ -51,6 +53,7 @@ namespace opl {
         void append(const char* _data, size_t _size);
 
         const char* type_name() const override;
+        size_t memory_size() const override;
         bool truthy() const override;               // false when empty
         size_t hash() const override;               // of the bytes
         bool equals(const object* rhs) const override;

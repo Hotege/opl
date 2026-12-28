@@ -24,7 +24,7 @@ namespace opl {
         return message;
     }
 
-    object::object() : gc_next(nullptr), gc_marked(false) {
+    object::object(object_type _kind) : gc_next(nullptr), gc_marked(false), tag(_kind) {
     }
     object::~object() {
     }
@@ -78,6 +78,9 @@ namespace opl {
     }
     void object::set_attr(vm&, const char* name, object*) {
         tools::fail("'%s' object has no attribute '%s'", type_name(), name);
+    }
+    size_t object::memory_size() const {
+        return 0;
     }
     void object::trace(gc&) {
     }

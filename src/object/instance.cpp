@@ -15,8 +15,7 @@
 #include <string>
 
 namespace opl {
-    instance::instance(class_object* _cls)
-        : klass(_cls), slots(nullptr), slot_total(_cls->field_count()) {
+    instance::instance(class_object* _cls) : object(object_type::_instance), klass(_cls), slots(nullptr), slot_total(_cls->field_count()) {
         if (slot_total) {
             slots = new object*[slot_total];
             for (size_t i = 0; i < slot_total; ++i) {

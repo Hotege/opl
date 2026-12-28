@@ -36,6 +36,8 @@ namespace opl {
      */
     class OPL_EXPORT dict final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_dict;
+
         dict();
         ~dict() override;
 
@@ -61,6 +63,7 @@ namespace opl {
         bool get_entry(object*& key, object*& value, size_t index) const;
 
         const char* type_name() const override;
+        size_t memory_size() const override;
         bool truthy() const override;               // false when empty
         size_t hash() const override;               // always throws
         bool equals(const object* rhs) const override;

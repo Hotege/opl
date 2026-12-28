@@ -49,7 +49,7 @@ namespace opl {
             return false;
         }
         std::string element_text(vm& m, const object* o) {
-            if (auto s = dynamic_cast<const string*>(o)) {
+            if (auto s = object_cast<string>(o)) {
                 return quote(s->data(), s->size());
             }
             const string* text = o->to_string(m);

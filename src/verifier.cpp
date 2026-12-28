@@ -76,7 +76,7 @@ namespace opl {
                 if (!c->get_constant(value, k)) {
                     return false;
                 }
-                const auto it = index_of.find(dynamic_cast<code*>(value));
+                const auto it = index_of.find(object_cast<code>(value));
                 if (it == index_of.end() || it->second >= self) {
                     return false;
                 }
@@ -122,9 +122,9 @@ namespace opl {
                 switch (static_cast<opcode>(p[0])) {
                 case opcode::_load_const:
                     return c->get_constant(value, read_u16(p + 1)) &&
-                        (dynamic_cast<integer*>(value) || dynamic_cast<fixed*>(value));
+                        (object_cast<integer>(value) || object_cast<fixed>(value));
                 case opcode::_load_string:
-                    return c->get_constant(value, read_u16(p + 1)) && dynamic_cast<string*>(value);
+                    return c->get_constant(value, read_u16(p + 1)) && object_cast<string>(value);
                 case opcode::_load_local:
                 case opcode::_store_local:
                 case opcode::_new_cell:
@@ -243,6 +243,7 @@ namespace opl {
                         reach(position(read_u32(p + 1)), d);
                         break;
                     case opcode::_jump_if_false:
+                    case opcode::_jump_if_true:
                         reach(position(read_u32(p + 1)), after);
                         reach(i + 1, after);
                         break;
@@ -272,6 +273,7 @@ namespace opl {
                 case opcode::_pop:
                 case opcode::_return:
                 case opcode::_jump_if_false:
+                case opcode::_jump_if_true:
                 case opcode::_jump_if_false_or_pop:
                 case opcode::_jump_if_true_or_pop:
                     return 1;

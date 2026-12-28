@@ -25,6 +25,8 @@ namespace opl {
      */
     class OPL_EXPORT cell final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_cell;
+
         /** @brief nullptr means the variable has not been assigned yet. */
         explicit cell(object* _value = nullptr);
         /** @brief The value, or nullptr if the variable has not been assigned yet. */

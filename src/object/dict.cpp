@@ -112,7 +112,7 @@ namespace opl {
         }
     }
 
-    dict::dict() : impl(new _dict()) {
+    dict::dict() : object(object_type::_dict), impl(new _dict()) {
     }
     dict::~dict() {
         delete impl;
@@ -146,7 +146,7 @@ namespace opl {
         }
         // A string key is stored as a copy, so that changing the original
         // later cannot make the stored key disagree with its hash.
-        if (auto s = dynamic_cast<string*>(key)) {
+        if (auto s = object_cast<string>(key)) {
             key = m.heap().make<string>(s->data(), s->size());
         }
         if (impl->slots[slot] == _dict::EMPTY) {
@@ -154,6 +154,7 @@ namespace opl {
         }
         impl->slots[slot] = impl->entries.size();
         impl->entries.push_back({ key, value, hash });
+        m.heap().account(sizeof(impl->entries[0]) + 2 * sizeof(impl->slots[0]));
         impl->live++;
     }
     bool dict::remove(const object* key) {
@@ -194,6 +195,9 @@ namespace opl {
         value = impl->entries[index].value;
         return true;
     }
+    size_t dict::memory_size() const {
+        return impl->entries.capacity() * sizeof(impl->entries[0]) + impl->slots.capacity() * sizeof(impl->slots[0]);
+    }
     const char* dict::type_name() const {
         return "dict";
     }
@@ -204,7 +208,7 @@ namespace opl {
         tools::fail("unhashable type: 'dict'");
     }
     bool dict::equals(const object* rhs) const {
-        auto other = dynamic_cast<const dict*>(rhs);
+        auto other = object_cast<dict>(rhs);
         if (!other) {
             return false;
         }
@@ -260,7 +264,7 @@ namespace opl {
     object* dict::call_method(vm& m, const char* name, object** args, size_t argc) {
         if (std::strcmp(name, "size") == 0) {
             check_arguments(name, argc, 0);
-            return m.heap().make<integer>(static_cast<int64_t>(size()));
+            return m.heap().make_integer(static_cast<int64_t>(size()));
         }
         if (std::strcmp(name, "has") == 0) {
             check_arguments(name, argc, 1);

@@ -32,8 +32,12 @@ namespace opl {
      */
     class OPL_EXPORT integer final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_integer;
+
         explicit integer(int64_t _value);
-        int64_t value() const;
+        int64_t value() const {
+            return val;
+        }
 
         const char* type_name() const override;
         bool truthy() const override;               // false for 0
@@ -45,6 +49,7 @@ namespace opl {
         object* binary(vm& m, binary_op op, object* rhs) override;
         bool compare(compare_op op, const object* rhs) const override;
     private:
+        friend class gc;            // reuses a dead integer for a new value
         int64_t val;
     };
 }

@@ -20,6 +20,8 @@ namespace opl {
      */
     class OPL_EXPORT null final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_null;
+
         /** @brief The shared instance. */
         static null* get();
 

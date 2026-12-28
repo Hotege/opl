@@ -7,7 +7,7 @@
 #include <opl/gc.h>
 
 namespace opl {
-    cell::cell(object* _value) : value(_value) {
+    cell::cell(object* _value) : object(object_type::_cell), value(_value) {
     }
     object* cell::get() const {
         return value;

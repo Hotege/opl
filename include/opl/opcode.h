@@ -100,6 +100,8 @@ namespace opl {
                                 //                                 truthy, otherwise pops it
         _jump_if_true_or_pop,   // u32 target     x -> x or ->     the same for a truthy x
 
+        _jump_if_true,      // u32 target         x ->             jumps when x is truthy
+
         _count,             // number of opcodes, not an instruction
     };
 

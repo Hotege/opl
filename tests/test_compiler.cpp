@@ -177,6 +177,7 @@ namespace {
                 reach(index_of(opl::read_u32(p + 1)), d, problem);
                 break;
             case opcode::_jump_if_false:
+            case opcode::_jump_if_true:
                 reach(index_of(opl::read_u32(p + 1)), after, problem);
                 reach(static_cast<long>(i) + 1, after, problem);
                 break;
@@ -549,8 +550,7 @@ TEST_F(oplCompilerTest, a_known_variable_is_a_constant) {
     EXPECT_EQ(main_of("a = 2\na += 3\nb = a\n"),
         "LOAD_CONST 2; STORE_GLOBAL a; LOAD_CONST 5; STORE_GLOBAL a; LOAD_CONST 5; STORE_GLOBAL b; LOAD_NULL; RETURN");
     EXPECT_EQ(func_of("function f()\n    x = 4\n    print(x)\n    return x * x\nend\n", "f"),
-        "LOAD_CONST 4; STORE_LOCAL 0; LOAD_GLOBAL print; LOAD_CONST 4; CALL 1; POP; LOAD_CONST 16; RETURN; "
-        "LOAD_NULL; RETURN");
+        "LOAD_CONST 4; STORE_LOCAL 0; LOAD_GLOBAL print; LOAD_CONST 4; CALL 1; POP; LOAD_CONST 16; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_value_is_followed_through_eight_variables) {
@@ -672,10 +672,10 @@ TEST_F(oplCompilerTest, a_function_statement_makes_and_stores_a_function) {
         "MAKE_FUNCTION add []; STORE_GLOBAL add; MAKE_FUNCTION nothing []; STORE_GLOBAL nothing; "
         "MAKE_FUNCTION early []; STORE_GLOBAL early; LOAD_NULL; RETURN");
     // Every body ends with LOAD_NULL; RETURN, which is dead code after a return.
-    EXPECT_EQ(func_of(source, "add"), "LOAD_LOCAL 0; LOAD_LOCAL 1; BINARY +; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "add"), "LOAD_LOCAL 0; LOAD_LOCAL 1; BINARY +; RETURN");
     EXPECT_EQ(func_of(source, "nothing"), "LOAD_NULL; RETURN");
     EXPECT_EQ(func_of(source, "early"),
-        "LOAD_LOCAL 0; JUMP_IF_FALSE ->4; LOAD_NULL; RETURN; LOAD_CONST 1; RETURN; LOAD_NULL; RETURN");
+        "LOAD_LOCAL 0; JUMP_IF_FALSE ->4; LOAD_NULL; RETURN; LOAD_CONST 1; RETURN");
     const std::string text = dis(source);
     EXPECT_EQ(header_of(text, "<main>"), "params 0, locals 0, stack 1");
     EXPECT_EQ(header_of(text, "add"), "params 2, locals 2, stack 2");
@@ -705,8 +705,8 @@ TEST_F(oplCompilerTest, an_argument_that_an_inner_function_reads_moves_into_a_ce
     const std::string source = "function outer(n)\n    function inner()\n        return n\n    end\n"
         "    return inner\nend\n";
     EXPECT_EQ(func_of(source, "outer"),
-        "BOX_LOCAL 0; MAKE_FUNCTION inner [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "inner"), "LOAD_FREE 0; RETURN; LOAD_NULL; RETURN");
+        "BOX_LOCAL 0; MAKE_FUNCTION inner [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN");
+    EXPECT_EQ(func_of(source, "inner"), "LOAD_FREE 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_local_that_an_inner_function_reads_gets_its_cell_where_it_is_made) {
@@ -714,8 +714,8 @@ TEST_F(oplCompilerTest, a_local_that_an_inner_function_reads_gets_its_cell_where
         "    end\n    return add\nend\n";
     EXPECT_EQ(func_of(source, "outer"),
         "NEW_CELL 0; LOAD_CONST 0; STORE_BOXED 0; MAKE_FUNCTION add [boxed 0]; STORE_LOCAL 1; "
-        "LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "add"), "LOAD_FREE 0; LOAD_LOCAL 0; BINARY +; RETURN; LOAD_NULL; RETURN");
+        "LOAD_LOCAL 1; RETURN");
+    EXPECT_EQ(func_of(source, "add"), "LOAD_FREE 0; LOAD_LOCAL 0; BINARY +; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_function_can_see_itself_in_its_own_body) {
@@ -723,18 +723,18 @@ TEST_F(oplCompilerTest, a_function_can_see_itself_in_its_own_body) {
     const std::string source = "function outer()\n    function fact(m)\n        return fact(m - 1)\n    end\n"
         "    return fact\nend\n";
     EXPECT_EQ(func_of(source, "outer"),
-        "NEW_CELL 0; MAKE_FUNCTION fact [boxed 0]; STORE_BOXED 0; LOAD_BOXED 0; RETURN; LOAD_NULL; RETURN");
+        "NEW_CELL 0; MAKE_FUNCTION fact [boxed 0]; STORE_BOXED 0; LOAD_BOXED 0; RETURN");
     EXPECT_EQ(func_of(source, "fact"),
-        "LOAD_FREE 0; LOAD_LOCAL 0; LOAD_CONST 1; BINARY -; CALL 1; RETURN; LOAD_NULL; RETURN");
+        "LOAD_FREE 0; LOAD_LOCAL 0; LOAD_CONST 1; BINARY -; CALL 1; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_variable_of_an_outer_function_passes_through_the_functions_in_between) {
     const std::string source = "function f(p)\n    function g()\n        function h()\n            return p\n"
         "        end\n        return h\n    end\n    return g\nend\n";
     EXPECT_EQ(func_of(source, "f"),
-        "BOX_LOCAL 0; MAKE_FUNCTION g [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "g"), "MAKE_FUNCTION h [free 0]; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "h"), "LOAD_FREE 0; RETURN; LOAD_NULL; RETURN");
+        "BOX_LOCAL 0; MAKE_FUNCTION g [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN");
+    EXPECT_EQ(func_of(source, "g"), "MAKE_FUNCTION h [free 0]; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
+    EXPECT_EQ(func_of(source, "h"), "LOAD_FREE 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, free_variables_are_numbered_in_the_order_of_their_first_use) {
@@ -742,9 +742,9 @@ TEST_F(oplCompilerTest, free_variables_are_numbered_in_the_order_of_their_first_
         "    return g\nend\n";
     EXPECT_EQ(func_of(source, "f"),
         "BOX_LOCAL 0; BOX_LOCAL 1; MAKE_FUNCTION g [boxed 1, boxed 0]; STORE_LOCAL 2; LOAD_LOCAL 2; "
-        "RETURN; LOAD_NULL; RETURN");
+        "RETURN");
     EXPECT_EQ(func_of(source, "g"),
-        "LOAD_FREE 0; LOAD_FREE 1; BINARY +; LOAD_FREE 0; BINARY +; RETURN; LOAD_NULL; RETURN");
+        "LOAD_FREE 0; LOAD_FREE 1; BINARY +; LOAD_FREE 0; BINARY +; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_variable_made_in_a_loop_gets_a_new_cell_in_every_round) {
@@ -764,7 +764,7 @@ TEST_F(oplCompilerTest, variables_of_the_outermost_block_are_globals) {
         "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; STORE_GLOBAL b; LOAD_NULL; RETURN");
     // A function reads them by name, and the cell machinery is not used.
     const std::string source = "a = 1\nfunction f()\n    return a\nend\n";
-    EXPECT_EQ(func_of(source, "f"), "LOAD_GLOBAL a; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "f"), "LOAD_GLOBAL a; RETURN");
     EXPECT_EQ(main_of(source), "LOAD_CONST 1; STORE_GLOBAL a; MAKE_FUNCTION f []; STORE_GLOBAL f; LOAD_NULL; RETURN");
 }
 
@@ -772,26 +772,26 @@ TEST_F(oplCompilerTest, a_variable_made_in_a_block_ends_with_the_block) {
     const std::string source = "if true\n    t = 5\n    function show()\n        return t\n    end\nend\nu = t\n";
     // t and show are locals of the program, and show reads t through a cell.
     EXPECT_EQ(main_of(source),
-        "LOAD_TRUE; JUMP_IF_FALSE ->7; NEW_CELL 0; LOAD_CONST 5; STORE_BOXED 0; MAKE_FUNCTION show [boxed 0]; "
+        "NEW_CELL 0; LOAD_CONST 5; STORE_BOXED 0; MAKE_FUNCTION show [boxed 0]; "
         "STORE_LOCAL 1; LOAD_GLOBAL t; STORE_GLOBAL u; LOAD_NULL; RETURN");      // after the block, t is a global
     EXPECT_EQ(header_of(dis(source), "<main>"), "params 0, locals 2, stack 1");
     // An assignment to a name that is visible changes it, in a nested block too.
     EXPECT_EQ(main_of("a = 1\nif true\n    a = 2\nend\n"),
-        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_TRUE; JUMP_IF_FALSE ->6; LOAD_CONST 2; STORE_GLOBAL a; LOAD_NULL; RETURN");
+        "LOAD_CONST 1; STORE_GLOBAL a; LOAD_CONST 2; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_variable_is_visible_from_the_statement_after_its_first_assignment) {
     // x = y: y is not made yet, so it means a global.
     EXPECT_EQ(func_of("function f()\n    x = y\n    y = print\n    return y\nend\n", "f"),
-        "LOAD_GLOBAL y; STORE_LOCAL 0; LOAD_GLOBAL print; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL y; STORE_LOCAL 0; LOAD_GLOBAL print; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN");
     // The same inside g: q is made after g is defined, so g cannot see it.
     const std::string source = "function f()\n    function g()\n        return q\n    end\n    q = 1\n    return g\nend\n";
-    EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL q; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL q; RETURN");
     EXPECT_EQ(func_of(source, "f"),
-        "MAKE_FUNCTION g []; STORE_LOCAL 0; LOAD_CONST 1; STORE_LOCAL 1; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+        "MAKE_FUNCTION g []; STORE_LOCAL 0; LOAD_CONST 1; STORE_LOCAL 1; LOAD_LOCAL 0; RETURN");
     // The new variable is not visible in its own value.
     EXPECT_EQ(func_of("a = 1\nfunction f()\n    a = a + 1\n    return a\nend\n", "f"),
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, assignment_in_a_function_never_changes_an_outer_variable) {
@@ -800,13 +800,13 @@ TEST_F(oplCompilerTest, assignment_in_a_function_never_changes_an_outer_variable
         "LOAD_CONST 2; STORE_LOCAL 0; LOAD_NULL; RETURN");
     // Also for the variable of an outer function: g gets its own n, and f's n is not captured.
     const std::string source = "function f(n)\n    function g()\n        n = print\n        return n\n    end\n    return g\nend\n";
-    EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL print; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "f"), "MAKE_FUNCTION g []; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "g"), "LOAD_GLOBAL print; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
+    EXPECT_EQ(func_of(source, "f"), "MAKE_FUNCTION g []; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_parameter_is_in_the_scope_of_the_body) {
     EXPECT_EQ(func_of("function f(x)\n    x = x + 1\n    return x\nend\n", "f"),
-        "LOAD_LOCAL 0; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+        "LOAD_LOCAL 0; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_compound_assignment_needs_an_existing_variable) {
@@ -868,7 +868,7 @@ TEST_F(oplCompilerTest, a_class_statement_pushes_the_values_of_its_members_and_b
     // A class without members, in a function, is a local variable: the class is its own variable.
     EXPECT_EQ(main_of("class A\nend\n"), "BUILD_CLASS A []; STORE_GLOBAL A; LOAD_NULL; RETURN");
     EXPECT_EQ(func_of("function f()\n    class K\n    end\n    return K\nend\n", "f"),
-        "BUILD_CLASS K []; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+        "BUILD_CLASS K []; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, the_default_access_of_a_member_is_private_and_a_specifier_holds_until_the_next) {
@@ -882,21 +882,21 @@ TEST_F(oplCompilerTest, a_method_keeps_this_in_a_local_variable_after_its_parame
     const std::string source = "class A\npublic:\nfunction add(a, b)\nreturn this.n + a + b\nend\nstatic function s(a)\nreturn a\nend\nend\n";
     // this is local 2 here: params 0 and 1 come first.
     EXPECT_EQ(func_of(source, "A.add"),
-        "LOAD_THIS; STORE_LOCAL 2; LOAD_LOCAL 2; GET_ATTR n; LOAD_LOCAL 0; BINARY +; LOAD_LOCAL 1; BINARY +; RETURN; LOAD_NULL; RETURN");
+        "LOAD_THIS; STORE_LOCAL 2; LOAD_LOCAL 2; GET_ATTR n; LOAD_LOCAL 0; BINARY +; LOAD_LOCAL 1; BINARY +; RETURN");
     EXPECT_EQ(header_of(dis(source), "A.add"), "params 2, locals 3, stack 2");
     // A static method has no this.
-    EXPECT_EQ(func_of(source, "A.s"), "LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+    EXPECT_EQ(func_of(source, "A.s"), "LOAD_LOCAL 0; RETURN");
     EXPECT_EQ(header_of(dis(source), "A.s"), "params 1, locals 1, stack 1");
 }
 
 TEST_F(oplCompilerTest, a_function_in_a_method_captures_this_like_any_other_variable) {
     const std::string source = "class C\npublic:\nfunction f()\nfunction inner()\nreturn this.x\nend\nreturn inner\nend\nend\n";
     EXPECT_EQ(func_of(source, "C.f"),
-        "LOAD_THIS; STORE_LOCAL 0; BOX_LOCAL 0; MAKE_FUNCTION inner [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN; LOAD_NULL; RETURN");
-    EXPECT_EQ(func_of(source, "inner"), "LOAD_FREE 0; GET_ATTR x; RETURN; LOAD_NULL; RETURN");
+        "LOAD_THIS; STORE_LOCAL 0; BOX_LOCAL 0; MAKE_FUNCTION inner [boxed 0]; STORE_LOCAL 1; LOAD_LOCAL 1; RETURN");
+    EXPECT_EQ(func_of(source, "inner"), "LOAD_FREE 0; GET_ATTR x; RETURN");
     // A method that does not use this in a function in it has it in a plain slot.
     EXPECT_EQ(func_of("class C\npublic:\nfunction f()\nreturn this\nend\nend\n", "C.f"),
-        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN; LOAD_NULL; RETURN");
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, new_and_super_calls_have_their_own_instructions) {
@@ -913,7 +913,7 @@ TEST_F(oplCompilerTest, new_and_super_calls_have_their_own_instructions) {
         "LOAD_GLOBAL d; LOAD_STRING \"K\"; GET_INDEX; NEW 0; STORE_GLOBAL y; LOAD_NULL; RETURN");
     const std::string source = "class A\npublic:\nfunction f()\nend\nend\nclass B extends A\npublic:\nfunction f()\nsuper.f()\nreturn super.f()\nend\nend\n";
     EXPECT_EQ(func_of(source, "B.f"),
-        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; CALL_SUPER f 0; POP; LOAD_LOCAL 0; CALL_SUPER f 0; RETURN; LOAD_NULL; RETURN");
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; CALL_SUPER f 0; POP; LOAD_LOCAL 0; CALL_SUPER f 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, scope_errors_in_classes) {
@@ -929,7 +929,7 @@ TEST_F(oplCompilerTest, scope_errors_in_classes) {
     EXPECT_EQ(main_of("class A\npublic:\nstatic me = A\nend\n"),
         "LOAD_GLOBAL A; BUILD_CLASS A [public static_field me]; STORE_GLOBAL A; LOAD_NULL; RETURN");
     EXPECT_EQ(func_of("class A\npublic:\nfunction f()\nreturn A\nend\nend\n", "A.f"),
-        "LOAD_THIS; STORE_LOCAL 0; LOAD_GLOBAL A; RETURN; LOAD_NULL; RETURN");
+        "LOAD_THIS; STORE_LOCAL 0; LOAD_GLOBAL A; RETURN");
     // A compound assignment to a class name is an assignment to a variable like any other.
     EXPECT_EQ(dis("class A\nend\nA += 1\n").substr(0, 8), "== <main");
 }
@@ -1082,8 +1082,60 @@ TEST_F(oplCompilerTest, the_lines_of_a_function_are_those_of_its_own_code) {
     ASSERT_NE(c, nullptr);
     opl::object* k = nullptr;
     ASSERT_TRUE(c->get_constant(k, 0));
-    // LOAD_LOCAL x, STORE_LOCAL y (line 2), LOAD_LOCAL y, RETURN (line 4), LOAD_NULL, RETURN (still line 4)
-    EXPECT_EQ(lines_of(static_cast<opl::code*>(k)), (std::vector<size_t>{ 2, 2, 4, 4, 4, 4 }));
+    // LOAD_LOCAL x, STORE_LOCAL y (line 2), LOAD_LOCAL y, RETURN (line 4)
+    EXPECT_EQ(lines_of(static_cast<opl::code*>(k)), (std::vector<size_t>{ 2, 2, 4, 4 }));
+}
+
+// ---- Jumps and code that is left out ----
+
+TEST_F(oplCompilerTest, conditions_jump_without_making_a_boolean) {
+    EXPECT_EQ(main_of("x = print\nif x && x\n    x = 2\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->8; LOAD_GLOBAL x; "
+        "JUMP_IF_FALSE ->8; LOAD_CONST 2; STORE_GLOBAL x; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("x = print\nif x || !x\n    x = 2\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_TRUE ->6; LOAD_GLOBAL x; "
+        "JUMP_IF_TRUE ->8; LOAD_CONST 2; STORE_GLOBAL x; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, a_constant_condition_leaves_no_test_and_no_dead_branch) {
+    EXPECT_EQ(main_of("if false\n    print(1)\nelse if true\n    print(2)\nelse\n    print(3)\nend\n"),
+        "LOAD_GLOBAL print; LOAD_CONST 2; CALL 1; POP; LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("while false\n    print(1)\nend\n"), "LOAD_NULL; RETURN");
+    EXPECT_EQ(main_of("while true\nend\n"), "JUMP ->0; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, code_follows_an_if_with_more_than_one_true_condition) {
+    EXPECT_EQ(main_of("if true\nelse if true\nend\nx = 1\n"), "LOAD_CONST 1; STORE_GLOBAL x; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, nothing_is_written_after_a_jump_or_return) {
+    // Neither branch goes on, so nothing comes after the if.
+    EXPECT_EQ(func_of("function f(x)\n    if x\n        return 1\n    else\n        return 2\n    end\nend\n", "f"),
+        "LOAD_LOCAL 0; JUMP_IF_FALSE ->4; LOAD_CONST 1; RETURN; LOAD_CONST 2; RETURN");
+}
+
+TEST_F(oplCompilerTest, a_jump_to_a_jump_goes_to_its_target) {
+    // The end of the first branch goes back to the condition at once.
+    EXPECT_EQ(main_of("x = print\nwhile x\n    if x\n        x = 1\n    else\n        x = 2\n    end\nend\n"),
+        "LOAD_GLOBAL print; STORE_GLOBAL x; LOAD_GLOBAL x; JUMP_IF_FALSE ->12; LOAD_GLOBAL x; "
+        "JUMP_IF_FALSE ->9; LOAD_CONST 1; STORE_GLOBAL x; JUMP ->2; LOAD_CONST 2; STORE_GLOBAL x; "
+        "JUMP ->2; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, short_circuits_subscripts_and_sizes_of_constants_are_constants) {
+    EXPECT_EQ(main_of("a = false && print()\nb = true || print()\nc = \"abc\"[1]\nd = (\"ab\" + \"c\").size()\n"),
+        "LOAD_FALSE; STORE_GLOBAL a; LOAD_TRUE; STORE_GLOBAL b; LOAD_STRING \"b\"; STORE_GLOBAL c; "
+        "LOAD_CONST 3; STORE_GLOBAL d; LOAD_NULL; RETURN");
+    // What fails is left for the run.
+    EXPECT_EQ(main_of("c = \"abc\"[3]\n"),
+        "LOAD_STRING \"abc\"; LOAD_CONST 3; GET_INDEX; STORE_GLOBAL c; LOAD_NULL; RETURN");
+}
+
+TEST_F(oplCompilerTest, code_that_is_left_out_still_has_its_errors) {
+    for (const char* source : { "if false\n    x = \"\\q\"\nend\n", "x = false && \"\\q\"\n",
+        "while false\n    x = \"\\q\"\nend\n", "x = true || print(\"\\q\")\n" }) {
+        EXPECT_EQ(compile(source), nullptr) << source;
+    }
 }
 
 // ---- The disassembler ----

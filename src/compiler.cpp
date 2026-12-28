@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -658,6 +659,11 @@ namespace opl {
                 size_t func = 0;
                 int depth = 0;                  // operand stack depth at the end of the code so far
                 int max_depth = 0;
+                // False after a jump or return, until a jump arrives. Nothing is
+                // written then, though it is compiled like any other code, so it
+                // has the same errors.
+                bool reachable = true;
+                opcode last = opcode::_count;   // the last instruction written
                 std::vector<loop> loops;
                 std::map<std::string, size_t> constants;    // value -> index, to share constants
             };
@@ -679,6 +685,9 @@ namespace opl {
             facts known;
             // By id of an operator node: its value, or nullptr if it is not a constant.
             std::map<size_t, constant> folded;
+            // The constant nodes that have a part which is not constant, for
+            // check_skipped().
+            std::set<size_t> partial;
 
             // ---- Known variables ----
             // Records what an assignment to the variable of b gives. A string is
@@ -687,7 +696,7 @@ namespace opl {
                 if (b.var == NONE) {
                     return;
                 }
-                if (c.value && c.depth < MAX_PROPAGATION && !dynamic_cast<const string*>(c.value)) {
+                if (c.value && c.depth < MAX_PROPAGATION && !object_cast<string>(c.value)) {
                     known[b.var] = { c.value, c.depth + 1 };
                     if (known.size() > MAX_KNOWN) {
                         known.erase(known.begin());     // the one that was declared first
@@ -734,12 +743,12 @@ namespace opl {
                 }
             }
             static bool same_value(const object* a, const object* b) {
-                if (const integer* i = dynamic_cast<const integer*>(a)) {
-                    const integer* j = dynamic_cast<const integer*>(b);
+                if (const integer* i = object_cast<integer>(a)) {
+                    const integer* j = object_cast<integer>(b);
                     return j && i->value() == j->value();
                 }
-                if (const fixed* f = dynamic_cast<const fixed*>(a)) {
-                    const fixed* g = dynamic_cast<const fixed*>(b);
+                if (const fixed* f = object_cast<fixed>(a)) {
+                    const fixed* g = object_cast<fixed>(b);
                     if (!g) {
                         return false;
                     }
@@ -763,15 +772,20 @@ namespace opl {
 
             // ---- Writing instructions ----
             size_t emit_bytes(const std::vector<uint8_t>& ins, size_t pos) {
-                const size_t at = fr->out->byte_count();
-                for (const uint8_t b : ins) {
-                    fr->out->emit(b);
-                }
                 fr->depth += stack_effect(ins.data());
                 if (fr->depth < 0) {
                     fail("Internal error: the operand stack would underflow", pos);
                 }
+                if (!fr->reachable) {
+                    return NONE;
+                }
+                const size_t at = fr->out->byte_count();
+                for (const uint8_t b : ins) {
+                    fr->out->emit(b);
+                }
                 fr->max_depth = std::max(fr->max_depth, fr->depth);
+                fr->last = static_cast<opcode>(ins[0]);
+                fr->reachable = (fr->last != opcode::_jump && fr->last != opcode::_return);
                 return at;
             }
             size_t emit(opcode op, size_t pos) {
@@ -785,9 +799,10 @@ namespace opl {
                     static_cast<uint8_t>(v & 0xff), static_cast<uint8_t>(v >> 8) }, pos);
             }
             // Writes a jump whose target is not known yet. Returns the offset of
-            // its operand, for patch_jump().
+            // its operand, for patch_jump(), or NONE if the jump is not reachable.
             size_t emit_jump(opcode op, size_t pos) {
-                return emit_bytes({ static_cast<uint8_t>(op), 0, 0, 0, 0 }, pos) + 1;
+                const size_t at = emit_bytes({ static_cast<uint8_t>(op), 0, 0, 0, 0 }, pos);
+                return at == NONE ? NONE : at + 1;
             }
             void write_target(size_t operand, size_t target) {
                 for (size_t i = 0; i < 4; ++i) {
@@ -796,20 +811,31 @@ namespace opl {
             }
             // Makes the jump go to the next instruction that is written.
             void patch_jump(size_t operand) {
-                write_target(operand, fr->out->byte_count());
+                if (operand != NONE) {
+                    write_target(operand, fr->out->byte_count());
+                    fr->reachable = true;
+                }
             }
             void emit_jump_to(opcode op, size_t target, size_t pos) {
-                write_target(emit_jump(op, pos), target);
+                const size_t operand = emit_jump(op, pos);
+                if (operand != NONE) {
+                    write_target(operand, target);
+                }
             }
             // Records the source line of the next instruction.
             void mark(size_t id) {
-                fr->out->add_line(fr->out->byte_count(), s.line_of(s.pos_of(id)));
+                if (fr->reachable) {
+                    fr->out->add_line(fr->out->byte_count(), s.line_of(s.pos_of(id)));
+                }
             }
 
             // ---- Tables of the current code ----
             // Adds a constant. A key makes it shareable: the next constant with the
             // same key is this one.
             size_t add_constant(object* value, size_t pos, const std::string* key = nullptr) {
+                if (!fr->reachable) {
+                    return 0;       // nothing that would use it is written
+                }
                 if (fr->out->constant_count() >= MAX_ENTRIES) {
                     fail("Too many constants in one function", pos);
                 }
@@ -887,6 +913,36 @@ namespace opl {
                 }
             }
 
+            // ---- Jumps to jumps ----
+            // Points every jump that goes to a JUMP straight at where that one
+            // goes. The vm collects garbage at a JUMP that goes back, so a way
+            // that had such a jump must keep one, and no conditional jump may
+            // be made to go back.
+            static void thread_jumps(code* c) {
+                const uint8_t* bytes = c->bytes();
+                for (size_t at = 0; at < c->byte_count(); at += instruction_size(bytes + at)) {
+                    const opcode op = static_cast<opcode>(bytes[at]);
+                    if (op != opcode::_jump && op != opcode::_jump_if_false && op != opcode::_jump_if_true &&
+                        op != opcode::_jump_if_false_or_pop && op != opcode::_jump_if_true_or_pop) {
+                        continue;
+                    }
+                    size_t target = read_u32(bytes + at + 1);
+                    bool back = target <= at;
+                    // A limit, since jumps can go in a circle.
+                    for (int i = 0; i < 8 && bytes[target] == static_cast<uint8_t>(opcode::_jump); ++i) {
+                        const size_t next = read_u32(bytes + target + 1);
+                        back = back || next <= target;
+                        target = next;
+                    }
+                    const bool usable = (op == opcode::_jump) ? (!back || target <= at) : (!back && target > at);
+                    if (usable) {
+                        for (size_t i = 0; i < 4; ++i) {
+                            c->patch(at + 1 + i, static_cast<uint8_t>((target >> (8 * i)) & 0xff));
+                        }
+                    }
+                }
+            }
+
             // ---- Functions ----
             // Makes the code of the program (params == NONE) or of a function.
             code* generate(const std::string& name, size_t func, size_t params, size_t body) {
@@ -926,8 +982,13 @@ namespace opl {
                     }
                 }
                 gen_block(body);
-                emit(opcode::_load_null, pos);
-                emit(opcode::_return, pos);
+                // Code always ends with RETURN, even after an endless loop.
+                if (f.reachable || f.last != opcode::_return) {
+                    f.reachable = true;
+                    emit(opcode::_load_null, pos);
+                    emit(opcode::_return, pos);
+                }
+                thread_jumps(c);
 
                 c->set_local_count(sc.funcs[func].slot_count);
                 c->set_stack_size(static_cast<size_t>(f.max_depth));
@@ -1107,18 +1168,87 @@ namespace opl {
                     fail("Internal error: unexpected node in a block", pos);
                 }
             }
+            // Writes code that jumps when the truth of the expression is `when`,
+            // and goes on otherwise. The jumps are added to `jumps`, to patch.
+            // &&, || and ! become jumps, so no boolean is made for them.
+            void gen_condition(size_t id, bool when, std::vector<size_t>& jumps) {
+                for (;;) {
+                    if (const object* value = evaluate(id).value) {
+                        check_skipped(id);
+                        if (value->truthy() == when) {
+                            jumps.push_back(emit_jump(opcode::_jump, s.pos_of(id)));
+                        }
+                        return;
+                    }
+                    const parser::node n = s.node_of(id);
+                    if (n.type != nt::_unary || s.token_at(n.token).type != tt::_not) {
+                        break;
+                    }
+                    when = !when;
+                    id = s.child_of(id, 0);
+                }
+                const size_t pos = s.pos_of(id);
+                mark(id);
+                if (s.node_of(id).type == nt::_binary) {
+                    const tt op = s.token_at(s.node_of(id).token).type;
+                    if (op == tt::_and || op == tt::_or) {
+                        // The operands of a chain of the same operator, the last
+                        // one first. A loop, since a chain can be of any length.
+                        std::vector<size_t> operands;
+                        while (s.node_of(id).type == nt::_binary && s.token_at(s.node_of(id).token).type == op &&
+                            !evaluate(id).value) {
+                            operands.push_back(s.child_of(id, 1));
+                            id = s.child_of(id, 0);
+                        }
+                        operands.push_back(id);
+                        // The truth of an operand that decides the whole.
+                        const bool decides = (op == tt::_or);
+                        std::vector<size_t> past;
+                        for (size_t i = operands.size(); i-- > 0;) {
+                            if (when == decides) {
+                                gen_condition(operands[i], when, jumps);
+                            } else if (i > 0) {
+                                gen_condition(operands[i], decides, past);
+                            } else {
+                                gen_condition(operands[i], when, jumps);
+                            }
+                        }
+                        for (const size_t j : past) {
+                            patch_jump(j);
+                        }
+                        return;
+                    }
+                }
+                gen_expr(id);
+                jumps.push_back(emit_jump(when ? opcode::_jump_if_true : opcode::_jump_if_false, pos));
+            }
+            // Compiles a block that never runs, only for the errors in it.
+            void gen_dead_block(size_t id) {
+                const bool reachable = fr->reachable;
+                const facts before = known;
+                fr->reachable = false;
+                gen_block(id);
+                fr->reachable = reachable;
+                known = before;
+            }
             // if c1 b1 else if c2 b2 else b3 end:
             //     c1; JUMP_IF_FALSE n1; b1; JUMP end
             //   n1: c2; JUMP_IF_FALSE n2; b2; JUMP end
             //   n2: b3
             //  end:
+            // A branch with a constant condition has no test: it is left out, or
+            // it is the last one.
             void gen_if(size_t id) {
                 const size_t pos = s.pos_of(id);
                 const size_t count = s.node_of(id).child_count;
                 std::vector<size_t> ends;
                 facts after;                            // what all finished branches agree on
                 bool first = true;
+                bool falls = false;                     // from a branch that is always taken
                 const auto join = [&]() {
+                    if (!fr->reachable) {
+                        return;                         // the branch does not get here
+                    }
                     if (first) {
                         after = known;
                         first = false;
@@ -1128,16 +1258,32 @@ namespace opl {
                 };
                 size_t i = 0;
                 for (; i + 1 < count; i += 2) {
-                    gen_expr(s.child_of(id, i));
-                    const size_t next = emit_jump(opcode::_jump_if_false, pos);
+                    const size_t condition = s.child_of(id, i);
+                    const object* value = evaluate(condition).value;
+                    if (value && !value->truthy()) {
+                        check_skipped(condition);
+                        gen_dead_block(s.child_of(id, i + 1));
+                        continue;
+                    }
+                    std::vector<size_t> next;
+                    if (value) {
+                        check_skipped(condition);
+                    } else {
+                        gen_condition(condition, false, next);
+                    }
                     const facts otherwise = known;
                     gen_block(s.child_of(id, i + 1));
                     join();
                     known = otherwise;
-                    if (i + 2 < count) {
+                    if (value) {
+                        falls = falls || fr->reachable;
+                        fr->reachable = false;          // nothing after this branch runs
+                    } else if (i + 2 < count) {
                         ends.push_back(emit_jump(opcode::_jump, pos));
                     }
-                    patch_jump(next);
+                    for (const size_t j : next) {
+                        patch_jump(j);
+                    }
                 }
                 if (i < count) {
                     gen_block(s.child_of(id, i));       // the else branch
@@ -1147,27 +1293,39 @@ namespace opl {
                 for (const size_t e : ends) {
                     patch_jump(e);
                 }
+                fr->reachable = fr->reachable || falls;
             }
             //  top: c; JUMP_IF_FALSE exit; body; JUMP top
             // exit:
             void gen_while(size_t id) {
                 const size_t pos = s.pos_of(id);
+                const size_t condition = s.child_of(id, 0);
                 forget_assigned(id);
                 const size_t top = fr->out->byte_count();
-                gen_expr(s.child_of(id, 0));
-                const size_t exit = emit_jump(opcode::_jump_if_false, pos);
+                const object* value = evaluate(condition).value;
+                std::vector<size_t> exits;
+                if (value) {
+                    check_skipped(condition);
+                } else {
+                    gen_condition(condition, false, exits);
+                }
                 fr->loops.push_back({ top, {} });
                 const facts at_exit = known;
-                gen_block(s.child_of(id, 1));
-                known = at_exit;
-                emit_jump_to(opcode::_jump, top, pos);
-                patch_jump(exit);
-                for (const size_t b : fr->loops.back().breaks) {
-                    patch_jump(b);
+                if (value && !value->truthy()) {
+                    gen_dead_block(s.child_of(id, 1));
+                } else {
+                    gen_block(s.child_of(id, 1));
+                    known = at_exit;
+                    emit_jump_to(opcode::_jump, top, pos);
+                    for (const size_t j : exits) {
+                        patch_jump(j);
+                    }
+                    for (const size_t b : fr->loops.back().breaks) {
+                        patch_jump(b);
+                    }
                 }
                 fr->loops.pop_back();
             }
-
             // The value of a compound assignment, with the current value of the
             // target on the stack: current -> new. For && and || the right side
             // is only evaluated when the left side does not decide, and the
@@ -1274,11 +1432,20 @@ namespace opl {
                     const constant left = result;
                     result = {};
                     if (left.value) {
+                        const tt op = s.token_at(s.node_of(node).token).type;
                         const constant right = evaluate(s.child_of(node, 1));
+                        // false && x and true || x never look at x.
+                        const bool decided = (op == tt::_and && !left.value->truthy()) ||
+                            (op == tt::_or && left.value->truthy());
                         if (right.value) {
-                            const tt op = s.token_at(s.node_of(node).token).type;
                             result = { apply_binary(op, left.value, right.value),
                                 std::max(left.depth, right.depth) };
+                        } else if (decided) {
+                            result = { boolean::get(op == tt::_or), left.depth };
+                        }
+                        if (result.value && (!right.value || partial.count(s.child_of(node, 0)) != 0 ||
+                            partial.count(s.child_of(node, 1)) != 0)) {
+                            partial.insert(node);
                         }
                     }
                     folded[node] = result;
@@ -1298,20 +1465,122 @@ namespace opl {
                     const auto it = known.find(b.var);
                     return it == known.end() ? constant{} : it->second;
                 }
-                if (n.type != nt::_unary && n.type != nt::_binary) {
+                if (n.type != nt::_unary && n.type != nt::_binary && n.type != nt::_index && n.type != nt::_call) {
                     return {};
                 }
                 const auto it = folded.find(id);
                 if (it != folded.end()) {
                     return it->second;
                 }
-                constant result;                // of a _unary: a _binary is in folded
-                const constant operand = evaluate(s.child_of(id, 0));
-                if (operand.value) {
-                    result = { apply_unary(s.token_at(n.token).type, operand.value), operand.depth };
+                constant result;                // never of a _binary: that one is in folded
+                if (n.type == nt::_unary) {
+                    const size_t child = s.child_of(id, 0);
+                    const constant operand = evaluate(child);
+                    if (operand.value) {
+                        result = { apply_unary(s.token_at(n.token).type, operand.value), operand.depth };
+                        if (result.value && partial.count(child) != 0) {
+                            partial.insert(id);
+                        }
+                    }
+                } else if (n.type == nt::_index) {
+                    result = evaluate_index(id);
+                } else {
+                    result = evaluate_size(id);
                 }
                 folded[id] = result;
                 return result;
+            }
+            // The value of an expression that is subscripted or has a method
+            // called on it, if it is a constant string. A chain of subscripts,
+            // calls and members can be of any length, so only an operand that
+            // does not lead down such a chain is looked at.
+            const string* constant_receiver(size_t id, int& depth) {
+                const nt type = s.node_of(id).type;
+                if (type != nt::_literal && type != nt::_unary && type != nt::_binary) {
+                    return nullptr;
+                }
+                const constant value = evaluate(id);
+                depth = value.depth;
+                return object_cast<string>(value.value);
+            }
+            // "abc"[0]
+            constant evaluate_index(size_t id) {
+                const size_t target = s.child_of(id, 0);
+                const size_t key = s.child_of(id, 1);
+                int depth = 0;
+                const string* text = constant_receiver(target, depth);
+                if (!text) {
+                    return {};
+                }
+                const constant index = evaluate(key);
+                if (!index.value) {
+                    return {};
+                }
+                try {
+                    object* result = const_cast<string*>(text)->get_index(m, index.value);
+                    if (partial.count(target) != 0 || partial.count(key) != 0) {
+                        partial.insert(id);
+                    }
+                    return { result, std::max(depth, index.depth) };
+                } catch (const runtime_error&) {
+                    return {};          // left for the run
+                }
+            }
+            // "abc".size()
+            constant evaluate_size(size_t id) {
+                if (s.node_of(id).child_count != 1) {
+                    return {};
+                }
+                const size_t callee = s.child_of(id, 0);
+                const parser::node c = s.node_of(callee);
+                if (c.type != nt::_member || s.text_of(c.token) != "size") {
+                    return {};
+                }
+                const size_t target = s.child_of(callee, 0);
+                int depth = 0;
+                const string* text = constant_receiver(target, depth);
+                if (!text) {
+                    return {};
+                }
+                if (partial.count(target) != 0) {
+                    partial.insert(id);
+                }
+                return { m.heap().make<integer>(static_cast<int64_t>(text->size())), depth };
+            }
+            // An expression that is constant although not all of it is, such as
+            // false && f(), still has its other parts compiled: nothing is
+            // written for them, but their errors are reported.
+            void check_skipped(size_t id) {
+                if (partial.count(id) == 0) {
+                    return;
+                }
+                const bool reachable = fr->reachable;
+                const int depth = fr->depth;
+                const facts before = known;
+                fr->reachable = false;
+                const auto check = [this](size_t child) {
+                    gen_expr(child);
+                    emit(opcode::_pop, s.pos_of(child));
+                };
+                // Down the left operands with a loop, as evaluate() does.
+                while (s.node_of(id).type == nt::_binary) {
+                    check(s.child_of(id, 1));
+                    id = s.child_of(id, 0);
+                }
+                const parser::node n = s.node_of(id);
+                if (n.type == nt::_call) {
+                    check(s.child_of(s.child_of(id, 0), 0));
+                } else if (n.type == nt::_index) {
+                    check(s.child_of(id, 0));
+                    check(s.child_of(id, 1));
+                } else if (n.type == nt::_unary) {
+                    check(s.child_of(id, 0));
+                } else {
+                    check(id);
+                }
+                fr->reachable = reachable;
+                fr->depth = depth;
+                known = before;
             }
             // The value that a compound assignment to a known variable gives.
             constant evaluate_compound(const binding& b, tt op, size_t value) {
@@ -1407,14 +1676,14 @@ namespace opl {
             }
             // Writes the instruction that pushes a value that evaluate() gave.
             void gen_value(const object* value, size_t pos) {
-                if (const integer* i = dynamic_cast<const integer*>(value)) {
+                if (const integer* i = object_cast<integer>(value)) {
                     emit_u16(opcode::_load_const, integer_constant(i->value(), pos), pos);
-                } else if (const fixed* f = dynamic_cast<const fixed*>(value)) {
+                } else if (const fixed* f = object_cast<fixed>(value)) {
                     emit_u16(opcode::_load_const, fixed_constant(f->value(), pos), pos);
-                } else if (const string* text = dynamic_cast<const string*>(value)) {
+                } else if (const string* text = object_cast<string>(value)) {
                     const std::string bytes(text->data(), text->size());
                     emit_u16(opcode::_load_string, string_constant(bytes, pos), pos);
-                } else if (const boolean* b = dynamic_cast<const boolean*>(value)) {
+                } else if (const boolean* b = object_cast<boolean>(value)) {
                     emit(b->value() ? opcode::_load_true : opcode::_load_false, pos);
                 } else {
                     emit(opcode::_load_null, pos);
@@ -1451,6 +1720,7 @@ namespace opl {
                 case nt::_unary:
                 case nt::_binary:
                     if (const object* value = evaluate(id).value) {
+                        check_skipped(id);
                         gen_value(value, pos);
                     } else if (n.type == nt::_unary) {
                         gen_unary(id);
@@ -1459,6 +1729,11 @@ namespace opl {
                     }
                     break;
                 case nt::_call:
+                    if (const object* value = evaluate(id).value) {
+                        check_skipped(id);
+                        gen_value(value, pos);
+                        break;
+                    }
                     return call_operand(id);
                 case nt::_this:
                     load_var(sc.bindings[id], "this", pos);
@@ -1470,6 +1745,12 @@ namespace opl {
                     gen_super_call(id);
                     break;
                 case nt::_index:
+                    if (const object* value = evaluate(id).value) {
+                        check_skipped(id);
+                        gen_value(value, pos);
+                        break;
+                    }
+                    return s.child_of(id, 0);
                 case nt::_member:
                     return s.child_of(id, 0);
                 case nt::_dict: {
