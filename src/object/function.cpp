@@ -15,8 +15,7 @@
 #include <string>
 
 namespace opl {
-    function::function(code* _body, cell* const* _cells, size_t _count)
-        : body_code(_body), cells(nullptr), cell_total(_cells ? _count : 0), owner_class(nullptr) {
+    function::function(code* _body, cell* const* _cells, size_t _count) : object(object_type::_function), body_code(_body), cells(nullptr), cell_total(_cells ? _count : 0), owner_class(nullptr) {
         if (cell_total) {
             cells = new cell*[cell_total];
             for (size_t i = 0; i < cell_total; ++i) {

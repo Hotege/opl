@@ -31,7 +31,7 @@ namespace opl {
         std::vector<std::pair<size_t, size_t>> lines;
     };
 
-    code::code(const char* _name) : impl(new _code()) {
+    code::code(const char* _name) : object(object_type::_code), impl(new _code()) {
         impl->name = _name ? _name : "";
     }
     code::~code() {

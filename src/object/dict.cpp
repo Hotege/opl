@@ -112,7 +112,7 @@ namespace opl {
         }
     }
 
-    dict::dict() : impl(new _dict()) {
+    dict::dict() : object(object_type::_dict), impl(new _dict()) {
     }
     dict::~dict() {
         delete impl;
@@ -146,7 +146,7 @@ namespace opl {
         }
         // A string key is stored as a copy, so that changing the original
         // later cannot make the stored key disagree with its hash.
-        if (auto s = dynamic_cast<string*>(key)) {
+        if (auto s = object_cast<string>(key)) {
             key = m.heap().make<string>(s->data(), s->size());
         }
         if (impl->slots[slot] == _dict::EMPTY) {
@@ -204,7 +204,7 @@ namespace opl {
         tools::fail("unhashable type: 'dict'");
     }
     bool dict::equals(const object* rhs) const {
-        auto other = dynamic_cast<const dict*>(rhs);
+        auto other = object_cast<dict>(rhs);
         if (!other) {
             return false;
         }

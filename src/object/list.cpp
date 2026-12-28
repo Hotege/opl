@@ -30,7 +30,7 @@ namespace opl {
         }
         // The position that key names. It must be an integer below limit.
         size_t check_index(const object* key, size_t limit) {
-            auto i = dynamic_cast<const integer*>(key);
+            auto i = object_cast<integer>(key);
             if (!i) {
                 tools::fail("list index must be an integer, not '%s'", key->type_name());
             }
@@ -42,7 +42,7 @@ namespace opl {
         }
     }
 
-    list::list() : impl(new _list()) {
+    list::list() : object(object_type::_list), impl(new _list()) {
     }
     list::~list() {
         delete impl;
@@ -66,7 +66,7 @@ namespace opl {
         tools::fail("unhashable type: 'list'");
     }
     bool list::equals(const object* rhs) const {
-        auto other = dynamic_cast<const list*>(rhs);
+        auto other = object_cast<list>(rhs);
         if (!other) {
             return false;
         }

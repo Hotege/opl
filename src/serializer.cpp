@@ -140,16 +140,16 @@ namespace opl {
                 return added.first->second;
             }
             void constant(std::string& out, object* value) {
-                if (const integer* i = dynamic_cast<const integer*>(value)) {
+                if (const integer* i = object_cast<integer>(value)) {
                     put(out, TAG_INTEGER, 1);
                     put(out, static_cast<uint64_t>(i->value()), 8);
-                } else if (const fixed* f = dynamic_cast<const fixed*>(value)) {
+                } else if (const fixed* f = object_cast<fixed>(value)) {
                     const double number = f->value();
                     uint64_t bits = 0;
                     std::memcpy(&bits, &number, sizeof(bits));
                     put(out, TAG_FIXED, 1);
                     put(out, bits, 8);
-                } else if (const string* s = dynamic_cast<const string*>(value)) {
+                } else if (const string* s = object_cast<string>(value)) {
                     put(out, TAG_STRING, 1);
                     put(out, intern(std::string(s->data(), s->size())), 4);
                 } else {

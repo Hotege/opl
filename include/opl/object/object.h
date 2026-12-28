@@ -27,6 +27,8 @@
 
 #include "../config.h"
 
+#include <cstdint>
+
 namespace opl {
     class OPL_EXPORT vm;        // owns the collector, see vm.h
     class OPL_EXPORT gc;        // mark and sweep collector, see gc.h
@@ -85,6 +87,15 @@ namespace opl {
     };
 
     /**
+     * @brief Which class an object is, to tell without run time type
+     *        information. _other is a class that the library does not know.
+     */
+    enum class object_type : uint8_t {
+        _other, _integer, _fixed, _boolean, _string, _dict, _list, _null,
+        _function, _native_function, _class_object, _instance, _code, _cell,
+    };
+
+    /**
      * @brief Base class of all values.
      *
      * Not copyable. Allocate objects through the collector, never with a plain
@@ -96,6 +107,10 @@ namespace opl {
         object(const object&) = delete;
         object& operator=(const object&) = delete;
 
+        /** @brief The class of this object, see object_cast(). */
+        object_type type() const {
+            return tag;
+        }
         /** @brief Name of the type for error messages, e.g. "integer". Never null. */
         virtual const char* type_name() const = 0;
 
@@ -195,12 +210,27 @@ namespace opl {
          */
         virtual void trace(gc& g);
     protected:
-        object();
+        explicit object(object_type _kind = object_type::_other);
     private:
         friend class gc;
         object* gc_next;    // next object in the collector's list of all objects
         bool gc_marked;     // reached during the current collection
+        const object_type tag;
     };
+
+    /**
+     * @brief o as a T, or nullptr if it is null or of another class. Like
+     *        dynamic_cast, but it only reads the type of the object. T is one
+     *        of the classes of the library.
+     */
+    template<class T>
+    T* object_cast(object* o) {
+        return o && o->type() == T::TYPE ? static_cast<T*>(o) : nullptr;
+    }
+    template<class T>
+    const T* object_cast(const object* o) {
+        return o && o->type() == T::TYPE ? static_cast<const T*>(o) : nullptr;
+    }
 }
 
 #endif

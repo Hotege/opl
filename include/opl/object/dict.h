@@ -36,6 +36,8 @@ namespace opl {
      */
     class OPL_EXPORT dict final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_dict;
+
         dict();
         ~dict() override;
 

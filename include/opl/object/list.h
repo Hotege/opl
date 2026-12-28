@@ -38,6 +38,8 @@ namespace opl {
      */
     class OPL_EXPORT list final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_list;
+
         list();
         ~list() override;
 

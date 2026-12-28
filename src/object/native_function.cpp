@@ -12,8 +12,7 @@
 #include <string>
 
 namespace opl {
-    native_function::native_function(const char* _name, callback _fn)
-        : fn_name(_name ? _name : ""), fn(_fn) {
+    native_function::native_function(const char* _name, callback _fn) : object(object_type::_native_function), fn_name(_name ? _name : ""), fn(_fn) {
     }
     const char* native_function::name() const {
         return fn_name;

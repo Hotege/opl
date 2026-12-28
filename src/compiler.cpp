@@ -687,7 +687,7 @@ namespace opl {
                 if (b.var == NONE) {
                     return;
                 }
-                if (c.value && c.depth < MAX_PROPAGATION && !dynamic_cast<const string*>(c.value)) {
+                if (c.value && c.depth < MAX_PROPAGATION && !object_cast<string>(c.value)) {
                     known[b.var] = { c.value, c.depth + 1 };
                     if (known.size() > MAX_KNOWN) {
                         known.erase(known.begin());     // the one that was declared first
@@ -734,12 +734,12 @@ namespace opl {
                 }
             }
             static bool same_value(const object* a, const object* b) {
-                if (const integer* i = dynamic_cast<const integer*>(a)) {
-                    const integer* j = dynamic_cast<const integer*>(b);
+                if (const integer* i = object_cast<integer>(a)) {
+                    const integer* j = object_cast<integer>(b);
                     return j && i->value() == j->value();
                 }
-                if (const fixed* f = dynamic_cast<const fixed*>(a)) {
-                    const fixed* g = dynamic_cast<const fixed*>(b);
+                if (const fixed* f = object_cast<fixed>(a)) {
+                    const fixed* g = object_cast<fixed>(b);
                     if (!g) {
                         return false;
                     }
@@ -1407,14 +1407,14 @@ namespace opl {
             }
             // Writes the instruction that pushes a value that evaluate() gave.
             void gen_value(const object* value, size_t pos) {
-                if (const integer* i = dynamic_cast<const integer*>(value)) {
+                if (const integer* i = object_cast<integer>(value)) {
                     emit_u16(opcode::_load_const, integer_constant(i->value(), pos), pos);
-                } else if (const fixed* f = dynamic_cast<const fixed*>(value)) {
+                } else if (const fixed* f = object_cast<fixed>(value)) {
                     emit_u16(opcode::_load_const, fixed_constant(f->value(), pos), pos);
-                } else if (const string* text = dynamic_cast<const string*>(value)) {
+                } else if (const string* text = object_cast<string>(value)) {
                     const std::string bytes(text->data(), text->size());
                     emit_u16(opcode::_load_string, string_constant(bytes, pos), pos);
-                } else if (const boolean* b = dynamic_cast<const boolean*>(value)) {
+                } else if (const boolean* b = object_cast<boolean>(value)) {
                     emit(b->value() ? opcode::_load_true : opcode::_load_false, pos);
                 } else {
                     emit(opcode::_load_null, pos);

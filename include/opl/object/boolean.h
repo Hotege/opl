@@ -18,6 +18,8 @@ namespace opl {
      */
     class OPL_EXPORT boolean final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_boolean;
+
         /** @brief The shared instance for the given value. */
         static boolean* get(bool _value);
         bool value() const;

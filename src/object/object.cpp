@@ -24,7 +24,7 @@ namespace opl {
         return message;
     }
 
-    object::object() : gc_next(nullptr), gc_marked(false) {
+    object::object(object_type _kind) : gc_next(nullptr), gc_marked(false), tag(_kind) {
     }
     object::~object() {
     }

@@ -32,8 +32,12 @@ namespace opl {
      */
     class OPL_EXPORT integer final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_integer;
+
         explicit integer(int64_t _value);
-        int64_t value() const;
+        int64_t value() const {
+            return val;
+        }
 
         const char* type_name() const override;
         bool truthy() const override;               // false for 0

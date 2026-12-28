@@ -28,6 +28,8 @@ namespace opl {
      */
     class OPL_EXPORT instance final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_instance;
+
         /** @param _cls The class. Every field starts as null. */
         explicit instance(class_object* _cls);
         ~instance() override;

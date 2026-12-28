@@ -24,8 +24,12 @@ namespace opl {
      */
     class OPL_EXPORT fixed final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_fixed;
+
         explicit fixed(double _value);
-        double value() const;
+        double value() const {
+            return val;
+        }
 
         const char* type_name() const override;
         bool truthy() const override;               // false for 0.0

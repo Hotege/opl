@@ -84,10 +84,7 @@ namespace opl {
         }
     }
 
-    integer::integer(int64_t _value) : val(_value) {
-    }
-    int64_t integer::value() const {
-        return val;
+    integer::integer(int64_t _value) : object(object_type::_integer), val(_value) {
     }
     const char* integer::type_name() const {
         return "integer";
@@ -99,16 +96,16 @@ namespace opl {
         return std::hash<int64_t>()(val);
     }
     bool integer::equals(const object* rhs) const {
-        if (auto i = dynamic_cast<const integer*>(rhs)) {
+        if (auto i = object_cast<integer>(rhs)) {
             return val == i->val;
         }
-        if (auto f = dynamic_cast<const fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             return tools::compare_int_double(val, f->value()) == 0;
         }
         return false;
     }
     bool integer::eql(const object* rhs) const {
-        auto i = dynamic_cast<const integer*>(rhs);
+        auto i = object_cast<integer>(rhs);
         return i && val == i->val;
     }
     string* integer::to_string(vm& m) const {
@@ -125,7 +122,7 @@ namespace opl {
         return object::unary(m, op);
     }
     object* integer::binary(vm& m, binary_op op, object* rhs) {
-        if (auto f = dynamic_cast<fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             // Mixed with a fixed, the integer is converted to a double. Bit
             // operations have no meaning for a fixed, and fall through to the error.
             if (op != binary_op::_b_and && op != binary_op::_b_or && op != binary_op::_b_xor &&
@@ -134,7 +131,7 @@ namespace opl {
             }
             return object::binary(m, op, rhs);
         }
-        auto i = dynamic_cast<integer*>(rhs);
+        auto i = object_cast<integer>(rhs);
         if (!i) {
             return object::binary(m, op, rhs);
         }
@@ -170,10 +167,10 @@ namespace opl {
         return object::binary(m, op, rhs);
     }
     bool integer::compare(compare_op op, const object* rhs) const {
-        if (auto i = dynamic_cast<const integer*>(rhs)) {
+        if (auto i = object_cast<integer>(rhs)) {
             return tools::satisfies(op, val < i->val ? -1 : (val > i->val ? 1 : 0));
         }
-        if (auto f = dynamic_cast<const fixed*>(rhs)) {
+        if (auto f = object_cast<fixed>(rhs)) {
             return tools::satisfies(op, tools::compare_int_double(val, f->value()));
         }
         return object::compare(op, rhs);

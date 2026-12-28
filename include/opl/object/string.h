@@ -38,6 +38,8 @@ namespace opl {
      */
     class OPL_EXPORT string final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_string;
+
         /** @brief Copies a null-terminated text. nullptr is the empty string. */
         explicit string(const char* _data);
         /** @brief Copies size bytes, which may contain '\0'. */

@@ -33,6 +33,8 @@ namespace opl {
      */
     class OPL_EXPORT function final : public object {
     public:
+        static constexpr object_type TYPE = object_type::_function;
+
         /**
          * @param _body  The compiled body.
          * @param _cells The captured cells, copied. May be nullptr if count is 0.

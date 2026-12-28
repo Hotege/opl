@@ -18,7 +18,7 @@
 namespace opl {
     namespace {
         std::string text_of(vm& m, object* value) {
-            if (const string* s = dynamic_cast<const string*>(value)) {
+            if (const string* s = object_cast<string>(value)) {
                 return tools::quote(s->data(), s->size());
             }
             const string* t = value->to_string(m);
@@ -64,7 +64,7 @@ namespace opl {
             case opcode::_require: {
                 object* value = nullptr;
                 c->get_constant(value, read_u16(ins + 1));
-                const code* body = dynamic_cast<const code*>(value);
+                const code* body = object_cast<code>(value);
                 return body ? body->file() : "?";
             }
             case opcode::_load_global:
@@ -102,7 +102,7 @@ namespace opl {
                 object* value = nullptr;
                 std::string text = "?";
                 if (c->get_constant(value, read_u16(ins + 1))) {
-                    if (const code* body = dynamic_cast<const code*>(value)) {
+                    if (const code* body = object_cast<code>(value)) {
                         text = body->name();
                     }
                 }
@@ -153,7 +153,7 @@ namespace opl {
             for (size_t i = 0; i < c->constant_count(); ++i) {
                 object* value = nullptr;
                 c->get_constant(value, i);
-                code* body = dynamic_cast<code*>(value);
+                code* body = object_cast<code>(value);
                 if (body && std::string(body->name()) != "<module>") {
                     out += "\n";
                     dump(m, body, out);
