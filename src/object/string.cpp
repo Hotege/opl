@@ -11,6 +11,7 @@
 #include "util.h"
 
 #include <cstring>
+#include <new>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -43,18 +44,19 @@ namespace opl {
         }
     }
 
-    string::string(const char* _data) : object(object_type::_string), impl(new _string()) {
+    string::string(const char* _data) : object(object_type::_string), impl(new (room) _string()) {
+        static_assert(sizeof(_string) <= ROOM && alignof(_string) <= alignof(void*), "ROOM in string.h is too small");
         if (_data) {
             impl->bytes = _data;
         }
     }
-    string::string(const char* _data, size_t _size) : object(object_type::_string), impl(new _string()) {
+    string::string(const char* _data, size_t _size) : object(object_type::_string), impl(new (room) _string()) {
         if (_data) {
             impl->bytes.assign(_data, _size);
         }
     }
     string::~string() {
-        delete impl;
+        impl->~_string();
     }
     const char* string::data() const {
         return impl->bytes.c_str();
@@ -152,14 +154,21 @@ namespace opl {
         impl->bytes[i] = ch;
     }
     object* string::call_method(vm& m, const char* name, object** args, size_t argc) {
-        if (std::strcmp(name, "size") == 0) {
+        return call_builtin(m, tools::builtin_of(name), name, args, argc);
+    }
+    object* string::call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc) {
+        switch (method) {
+        case builtin_method::_size: {
             check_no_arguments(name, argc);
             return m.heap().make_integer(static_cast<int64_t>(size()));
         }
-        if (std::strcmp(name, "clear") == 0) {
+        case builtin_method::_clear: {
             check_no_arguments(name, argc);
             impl->bytes.clear();
             return null::get();
+        }
+        default:
+            break;
         }
         return object::call_method(m, name, args, argc);
     }

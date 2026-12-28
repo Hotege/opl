@@ -205,6 +205,19 @@ namespace opl {
             return slot;
         }
 
+        // The member of cls that a name of body means, or nullptr.
+        static const class_object::member* member_of(code* body, size_t name, const class_object* cls) {
+            const void* hit = body->cached_member(name, cls->serial);
+            if (hit) {
+                return static_cast<const class_object::member*>(hit);
+            }
+            const class_object::member* found = cls->find(body->get_name(name));
+            if (found) {
+                body->cache_member(name, cls->serial, found);
+            }
+            return found;
+        }
+
         // a op b for the common operators on two integers, or nullptr for
         // everything else, which the objects themselves handle.
         object* integer_result(binary_op op, const object* lhs, const object* rhs) {
@@ -436,18 +449,36 @@ namespace opl {
                         target->set_index(m, key, value);
                         break;
                     }
+                    // A field of an instance is read and written here. Everything
+                    // else, errors included, is left to the object.
                     case opcode::_get_attr: {
-                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t index = read_u16(ip);
                         ip += 2;
-                        stack[sp - 1] = stack[sp - 1]->get_attr(m, name);
+                        if (instance* o = object_cast<instance>(stack[sp - 1])) {
+                            const class_object::member* mem = member_of(f->body, index, o->klass);
+                            if (mem && mem->kind == member_kind::_field) {
+                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                stack[sp - 1] = o->slots[mem->index];
+                                break;
+                            }
+                        }
+                        stack[sp - 1] = stack[sp - 1]->get_attr(m, f->body->get_name(index));
                         break;
                     }
                     case opcode::_set_attr: {
-                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t index = read_u16(ip);
                         ip += 2;
                         object* value = stack[--sp];
                         object* target = stack[--sp];
-                        target->set_attr(m, name, value);
+                        if (instance* o = object_cast<instance>(target)) {
+                            const class_object::member* mem = member_of(f->body, index, o->klass);
+                            if (mem && mem->kind == member_kind::_field) {
+                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                o->slots[mem->index] = value;
+                                break;
+                            }
+                        }
+                        target->set_attr(m, f->body->get_name(index), value);
                         break;
                     }
                     case opcode::_dup:
@@ -481,11 +512,42 @@ namespace opl {
                         break;
                     }
                     case opcode::_call_method: {
-                        const char* name = f->body->get_name(read_u16(ip));
+                        const size_t index = read_u16(ip);
+                        const char* name = f->body->get_name(index);
                         const size_t argc = ip[2];
                         ip += 3;
                         object* receiver = stack[sp - argc - 1];
-                        if (function* fn = receiver->find_method(m, name)) {
+                        object** args = &stack[sp - argc];
+                        object* result = nullptr;
+                        function* fn = nullptr;
+                        switch (receiver->type()) {
+                        case object_type::_list:
+                            result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            break;
+                        case object_type::_string:
+                            result = static_cast<string*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            break;
+                        case object_type::_dict:
+                            result = static_cast<dict*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            break;
+                        case object_type::_instance: {
+                            const class_object* cls = static_cast<instance*>(receiver)->klass;
+                            const class_object::member* mem = member_of(f->body, index, cls);
+                            if (mem && (mem->kind == member_kind::_method || mem->kind == member_kind::_static_method)) {
+                                class_object::check_access(*mem, name, f->fn ? f->fn->owner() : nullptr);
+                                fn = mem->fn;
+                                break;
+                            }
+                        }
+                        [[fallthrough]];        // for the error
+                        default:
+                            fn = receiver->find_method(m, name);
+                            if (!fn) {
+                                result = receiver->call_method(m, name, args, argc);
+                            }
+                            break;
+                        }
+                        if (fn) {
                             // A method written in opl: a frame, with the receiver as its callee.
                             maybe_collect();
                             f->ip = ip;
@@ -493,7 +555,6 @@ namespace opl {
                             f = &frames.back();
                             ip = f->ip;
                         } else {
-                            object* result = receiver->call_method(m, name, &stack[sp - argc], argc);
                             sp -= argc + 1;
                             stack[sp++] = result;
                         }

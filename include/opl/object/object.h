@@ -92,6 +92,11 @@ namespace opl {
      * @brief Which class an object is, to tell without run time type
      *        information. _other is a class that the library does not know.
      */
+    /** @brief The methods of the builtin types, so that the vm need not compare names. */
+    enum class builtin_method : uint8_t {
+        _none = 0, _size, _append, _insert, _pop, _remove, _has, _clear,
+    };
+
     enum class object_type : uint8_t {
         _other, _integer, _fixed, _boolean, _string, _dict, _list, _null,
         _function, _native_function, _class_object, _instance, _code, _cell,

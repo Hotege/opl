@@ -5,6 +5,7 @@
 
 #include "util.h"
 
+#include <cstring>
 #include <opl/object/fixed.h>
 #include <opl/object/string.h>
 #include <opl/vm.h>
@@ -25,6 +26,23 @@ namespace opl {
     }
 
     namespace tools {
+        builtin_method builtin_of(const char* name) {
+            static const struct {
+                const char* name;
+                builtin_method method;
+            } TABLE[] = {
+                { "size", builtin_method::_size }, { "append", builtin_method::_append },
+                { "insert", builtin_method::_insert }, { "pop", builtin_method::_pop },
+                { "remove", builtin_method::_remove }, { "has", builtin_method::_has },
+                { "clear", builtin_method::_clear },
+            };
+            for (const auto& entry : TABLE) {
+                if (std::strcmp(name, entry.name) == 0) {
+                    return entry.method;
+                }
+            }
+            return builtin_method::_none;
+        }
         depth_guard::depth_guard(const char* what) {
             if (depth >= MAX_DEPTH) {
                 fail("maximum nesting depth exceeded while %s", what);

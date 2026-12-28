@@ -13,6 +13,7 @@
 #include "util.h"
 
 #include <cstring>
+#include <new>
 #include <vector>
 
 namespace opl {
@@ -42,10 +43,11 @@ namespace opl {
         }
     }
 
-    list::list() : object(object_type::_list), impl(new _list()) {
+    list::list() : object(object_type::_list), impl(new (room) _list()) {
+        static_assert(sizeof(_list) <= ROOM && alignof(_list) <= alignof(void*), "ROOM in list.h is too small");
     }
     list::~list() {
-        delete impl;
+        impl->~_list();
     }
     size_t list::size() const {
         return impl->items.size();
@@ -113,24 +115,28 @@ namespace opl {
         impl->items[check_index(key, size())] = value;
     }
     object* list::call_method(vm& m, const char* name, object** args, size_t argc) {
-        if (std::strcmp(name, "size") == 0) {
+        return call_builtin(m, tools::builtin_of(name), name, args, argc);
+    }
+    object* list::call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc) {
+        switch (method) {
+        case builtin_method::_size: {
             check_arguments(name, argc, 0);
             return m.heap().make_integer(static_cast<int64_t>(size()));
         }
-        if (std::strcmp(name, "append") == 0) {
+        case builtin_method::_append: {
             check_arguments(name, argc, 1);
             append(args[0]);
             m.heap().account(sizeof(object*));
             return null::get();
         }
-        if (std::strcmp(name, "insert") == 0) {
+        case builtin_method::_insert: {
             check_arguments(name, argc, 2);
             const size_t i = check_index(args[0], size() + 1);
             impl->items.insert(impl->items.begin() + i, args[1]);
             m.heap().account(sizeof(object*));
             return null::get();
         }
-        if (std::strcmp(name, "pop") == 0) {
+        case builtin_method::_pop: {
             check_arguments(name, argc, 0);
             if (impl->items.empty()) {
                 tools::fail("pop() from an empty list");
@@ -139,12 +145,12 @@ namespace opl {
             impl->items.pop_back();
             return last;
         }
-        if (std::strcmp(name, "remove") == 0) {
+        case builtin_method::_remove: {
             check_arguments(name, argc, 1);
             impl->items.erase(impl->items.begin() + check_index(args[0], size()));
             return null::get();
         }
-        if (std::strcmp(name, "has") == 0) {
+        case builtin_method::_has: {
             check_arguments(name, argc, 1);
             for (const object* item : impl->items) {
                 if (item->equals(args[0])) {
@@ -153,10 +159,13 @@ namespace opl {
             }
             return boolean::get(false);
         }
-        if (std::strcmp(name, "clear") == 0) {
+        case builtin_method::_clear: {
             check_arguments(name, argc, 0);
             impl->items.clear();
             return null::get();
+        }
+        default:
+            break;
         }
         return object::call_method(m, name, args, argc);
     }

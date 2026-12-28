@@ -6,6 +6,8 @@
 #include <opl/object/code.h>
 #include <opl/gc.h>
 
+#include "util.h"
+
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -22,8 +24,8 @@ namespace opl {
         std::vector<std::string> names;
         std::unordered_map<std::string, size_t> name_index;     // name -> position in names
         std::vector<std::string> parameters;
-        size_t locals = 0;
-        size_t stack = 0;
+        std::vector<builtin_method> builtins;   // by name index
+        std::vector<code::member_slot> members;  // by name index, empty until used
         // Places of global variables by name index, in the vm numbered slot_owner.
         std::vector<object**> globals;
         // (offset, line) records, by increasing offset.
@@ -47,6 +49,7 @@ namespace opl {
     }
     size_t code::emit(uint8_t byte) {
         impl->bytes.push_back(byte);
+        byte_view = impl->bytes.data();
         return impl->bytes.size() - 1;
     }
     bool code::patch(size_t offset, uint8_t byte) {
@@ -55,9 +58,6 @@ namespace opl {
         }
         impl->bytes[offset] = byte;
         return true;
-    }
-    const uint8_t* code::bytes() const {
-        return impl->bytes.data();
     }
     size_t code::byte_count() const {
         return impl->bytes.size();
@@ -86,6 +86,9 @@ namespace opl {
         }
         impl->names.push_back(key);
         impl->name_index[key] = impl->names.size() - 1;
+        impl->builtins.push_back(tools::builtin_of(key.c_str()));
+        builtins = impl->builtins.data();
+        builtin_total = impl->builtins.size();
         return impl->names.size() - 1;
     }
     const char* code::get_name(size_t index) const {
@@ -108,24 +111,24 @@ namespace opl {
     }
     void code::add_parameter(const char* name) {
         impl->parameters.push_back(name ? name : "");
+        parameter_total = impl->parameters.size();
     }
     const char* code::get_parameter(size_t index) const {
         return index < impl->parameters.size() ? impl->parameters[index].c_str() : nullptr;
     }
-    size_t code::parameter_count() const {
-        return impl->parameters.size();
-    }
     void code::set_local_count(size_t count) {
-        impl->locals = count;
-    }
-    size_t code::local_count() const {
-        return impl->locals;
+        locals = count;
     }
     void code::set_stack_size(size_t size) {
-        impl->stack = size;
+        stack = size;
     }
-    size_t code::stack_size() const {
-        return impl->stack;
+    void code::cache_member(size_t name, uint64_t serial, const void* member) {
+        if (name >= impl->members.size()) {
+            impl->members.resize(impl->names.size(), member_slot{ 0, nullptr });
+            members = impl->members.data();
+            member_count = impl->members.size();
+        }
+        impl->members[name] = { serial, member };
     }
     void code::add_line(size_t offset, size_t line) {
         if (!impl->lines.empty() && impl->lines.back().second == line) {

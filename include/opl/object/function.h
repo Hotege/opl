@@ -43,12 +43,18 @@ namespace opl {
         function(code* _body, cell* const* _cells, size_t _count);
         ~function() override;
 
-        code* body() const;
+        code* body() const {
+            return body_code;
+        }
         size_t cell_count() const;
         /** @brief Reads a captured cell, or returns nullptr if the index is invalid. */
-        cell* get_cell(size_t index) const;
+        cell* get_cell(size_t index) const {
+            return index < cell_total ? cells[index] : nullptr;
+        }
         /** @brief The class in which the function was written, or nullptr. */
-        class_object* owner() const;
+        class_object* owner() const {
+            return owner_class;
+        }
         void set_owner(class_object* _owner);
 
         const char* type_name() const override;
@@ -57,7 +63,9 @@ namespace opl {
         void trace(gc& g) override;                 // the code, every cell and the owner
     private:
         code* body_code;
-        cell** cells;           // owned array of cell_total pointers
+        static constexpr size_t INLINE_CELLS = 2;
+        cell** cells;           // cell_total pointers: few, or an owned array
+        cell* few[INLINE_CELLS];
         size_t cell_total;
         class_object* owner_class;
     };

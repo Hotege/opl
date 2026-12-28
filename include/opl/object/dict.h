@@ -73,7 +73,13 @@ namespace opl {
         object* call_method(vm& m, const char* name, object** args, size_t argc) override;
         void trace(gc& g) override;                 // every key and every value
     private:
+        friend class _vm;
+        // call_method() with the name already looked up, for the vm.
+        object* call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc);
         class _dict* impl;      // pimpl: the actual state is defined in dict.cpp
+        // The state lives here, so that it needs no allocation of its own.
+        static constexpr size_t ROOM = 96;
+        alignas(void*) unsigned char room[ROOM];
     };
 }
 
