@@ -52,6 +52,11 @@ namespace opl {
          */
         integer* make_integer(int64_t value);
         /**
+         * @brief A fixed with this value. Use it rather than make<fixed>(): the
+         *        memory of one that was freed is used again.
+         */
+        fixed* make_fixed(double value);
+        /**
          * @brief Marks an object as reachable and queues it to be traced.
          *
          * Called by object::trace() for every object it refers to. nullptr and
@@ -70,7 +75,9 @@ namespace opl {
          * @brief Whether enough objects or bytes were made since the last collection to
          *        make another one worthwhile. Only a hint.
          */
-        bool should_collect() const;
+        bool should_collect() const {
+            return due;             // inline: the vm asks at every call and loop
+        }
         /**
          * @brief Frees every object that cannot be reached from the roots.
          * @param roots      The objects that are known to be in use: the stack,
@@ -82,6 +89,7 @@ namespace opl {
     private:
         void link(object* o);
         class _gc* impl;        // pimpl: the actual state is defined in gc.cpp
+        bool due = false;       // see should_collect()
     };
 }
 

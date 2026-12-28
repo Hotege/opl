@@ -57,7 +57,7 @@ namespace opl {
     }
     object* fixed::unary(vm& m, unary_op op) {
         if (op == unary_op::_neg) {
-            return m.heap().make<fixed>(-val);
+            return m.heap().make_fixed(-val);
         }
         return object::unary(m, op);
     }

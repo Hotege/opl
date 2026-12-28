@@ -857,7 +857,7 @@ namespace opl {
                 const std::string key = "f" + std::to_string(bits);
                 const auto it = fr->constants.find(key);
                 return it != fr->constants.end() ? it->second
-                    : add_constant(m.heap().make<fixed>(v), pos, &key);
+                    : add_constant(m.heap().make_fixed(v), pos, &key);
             }
             size_t string_constant(const std::string& bytes, size_t pos) {
                 const std::string key = "s" + bytes;
@@ -1616,7 +1616,7 @@ namespace opl {
                 case tt::_number: {
                     const number v = parse_number(s.text_of(n.token));
                     if (v.is_fixed) {
-                        return m.heap().make<fixed>(v.fixed);
+                        return m.heap().make_fixed(v.fixed);
                     }
                     return m.heap().make<integer>(v.integer);
                 }

@@ -124,7 +124,12 @@ namespace opl {
         // Collects garbage, if enough has built up. Only called where every
         // object in use can be found from the roots.
         void maybe_collect() {
-            if (native_depth != 0 || !heap.should_collect()) {
+            if (heap.should_collect()) {
+                collect_garbage();
+            }
+        }
+        void collect_garbage() {
+            if (native_depth != 0) {
                 return;
             }
             std::vector<object*> roots;
@@ -245,15 +250,13 @@ namespace opl {
                     switch (static_cast<opcode>(*ip++)) {
                     // ---- Constants ----
                     case opcode::_load_const: {
-                        object* c = nullptr;
-                        f->body->get_constant(c, read_u16(ip));
+                        object* c = f->body->constant_at(read_u16(ip));
                         ip += 2;
                         stack[sp++] = c;
                         break;
                     }
                     case opcode::_load_string: {
-                        object* c = nullptr;
-                        f->body->get_constant(c, read_u16(ip));
+                        object* c = f->body->constant_at(read_u16(ip));
                         ip += 2;
                         const string* text = static_cast<const string*>(c);
                         stack[sp++] = heap.make<string>(text->data(), text->size());
@@ -318,17 +321,26 @@ namespace opl {
                     case opcode::_load_global: {
                         const size_t name = read_u16(ip);
                         ip += 2;
-                        object** slot = global_slot(f->body, name, false);
+                        object** slot = f->body->cached_global(id, name);
+                        if (!slot) {
+                            slot = global_slot(f->body, name, false);
+                        }
                         if (!slot) {
                             tools::fail("undefined variable '%s'", f->body->get_name(name));
                         }
                         stack[sp++] = *slot;
                         break;
                     }
-                    case opcode::_store_global:
-                        *global_slot(f->body, read_u16(ip), true) = stack[--sp];
+                    case opcode::_store_global: {
+                        const size_t name = read_u16(ip);
                         ip += 2;
+                        object** slot = f->body->cached_global(id, name);
+                        if (!slot) {
+                            slot = global_slot(f->body, name, true);
+                        }
+                        *slot = stack[--sp];
                         break;
+                    }
                     case opcode::_load_this:
                         stack[sp++] = stack[f->base - 1];       // the callee slot of a method
                         break;
@@ -406,10 +418,7 @@ namespace opl {
                         const size_t count = read_u16(ip);
                         ip += 2;
                         list* l = heap.make<list>();
-                        object** items = &stack[sp - count];
-                        for (size_t i = 0; i < count; ++i) {
-                            l->append(items[i]);
-                        }
+                        l->assign(&stack[sp - count], count);
                         heap.account(l->memory_size());
                         sp -= count;
                         stack[sp++] = l;
@@ -531,8 +540,7 @@ namespace opl {
                         break;
                     }
                     case opcode::_make_function: {
-                        object* c = nullptr;
-                        f->body->get_constant(c, read_u16(ip));
+                        object* c = f->body->constant_at(read_u16(ip));
                         const size_t count = ip[2];
                         ip += 3;
                         cell* cells[255];
@@ -615,8 +623,7 @@ namespace opl {
 
                     // ---- Required files ----
                     case opcode::_require: {
-                        object* c = nullptr;
-                        f->body->get_constant(c, read_u16(ip));
+                        object* c = f->body->constant_at(read_u16(ip));
                         ip += 2;
                         code* body = static_cast<code*>(c);
                         stack[sp++] = null::get();      // where the callee would be

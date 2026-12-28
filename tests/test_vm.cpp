@@ -1199,6 +1199,13 @@ TEST_F(oplVmTest, a_very_long_chain_does_not_exhaust_the_stack) {
         "2 <A object>\n");
 }
 
+TEST_F(oplVmTest, a_reused_fixed_does_not_change_one_that_is_alive) {
+    // Far more dead fixeds than one collection needs, around live ones.
+    EXPECT_EQ(run("kept = []\nx = 0.5\ni = 0\nwhile i < 20000\nt = x * 2.0\nif i % 5000 == 0\n"
+        "kept.append(t + i)\nend\ni += 1\nend\nprint(kept, x, [], [x])\n"),
+        "[1.0, 5001.0, 10001.0, 15001.0] 0.5 [] [0.5]\n");
+}
+
 TEST_F(oplVmTest, large_strings_are_collected_long_before_there_are_many_objects) {
     EXPECT_EQ(run("base = \"x\"\ni = 0\nwhile i < 20\nbase += base\ni += 1\nend\n"
         "i = 0\nwhile i < 200\nt = base + \"y\"\ni += 1\nend\nprint(base.size())\n"), "1048576\n");

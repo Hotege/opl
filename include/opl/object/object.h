@@ -34,6 +34,7 @@ namespace opl {
     class OPL_EXPORT gc;        // mark and sweep collector, see gc.h
     class OPL_EXPORT string;
     class OPL_EXPORT integer;
+    class OPL_EXPORT fixed;
     class OPL_EXPORT function;
     class OPL_EXPORT class_object;
 

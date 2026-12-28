@@ -61,6 +61,9 @@ namespace opl {
         object* call_method(vm& m, const char* name, object** args, size_t argc) override;
         void trace(gc& g) override;                 // every item
     private:
+        friend class _vm;
+        // Makes these the items, with one allocation: for a list literal.
+        void assign(object* const* items, size_t count);
         class _list* impl;      // pimpl: the actual state is defined in list.cpp
     };
 }

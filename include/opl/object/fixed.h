@@ -41,6 +41,7 @@ namespace opl {
         object* binary(vm& m, binary_op op, object* rhs) override;
         bool compare(compare_op op, const object* rhs) const override;
     private:
+        friend class gc;            // gives a freed fixed a new value
         double val;
     };
 }
