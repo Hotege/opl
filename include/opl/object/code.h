@@ -132,10 +132,23 @@ namespace opl {
         // Where the vm with this number keeps the global variable that a name
         // means, or nullptr if it has not looked it up yet. The vm caches it
         // here, so that only the first access to a global searches by name.
-        object** cached_global(uint64_t vm_id, size_t name) const;
+        // These two are inline, since the vm uses them in its main loop.
+        object** cached_global(uint64_t vm_id, size_t name) const {
+            return slot_owner == vm_id && name < slot_count ? slots[name] : nullptr;
+        }
+        // get_constant() for the vm: nullptr if the index is invalid.
+        object* constant_at(size_t index) const {
+            return index < constant_total ? constants[index] : nullptr;
+        }
         void cache_global(uint64_t vm_id, size_t name, object** slot);
 
         class _code* impl;      // pimpl: the actual state is defined in code.cpp
+        // Views of vectors in impl, set whenever one of them changes.
+        object* const* constants = nullptr;
+        size_t constant_total = 0;
+        object** const* slots = nullptr;    // of global variables, by name index
+        size_t slot_count = 0;
+        uint64_t slot_owner = 0;            // the number of the vm that slots are of
     };
 }
 

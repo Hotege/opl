@@ -11,6 +11,7 @@
  */
 
 #include <opl/gc.h>
+#include <opl/object/fixed.h>
 #include <opl/object/integer.h>
 
 #include <algorithm>
@@ -29,12 +30,19 @@ namespace opl {
         // are not in the list and stay marked, so the collector leaves them alone.
         static constexpr int64_t SMALL_MIN = -128;
         static constexpr int64_t SMALL_MAX = 1023;
-        // At most this many dead integers are kept to be used again.
+        // At most this many dead integers, and as many fixeds, are kept to be
+        // used again.
         static constexpr size_t MAX_SPARE = 65536;
 
+        // Dead objects of one type, linked through gc_next.
+        struct spares {
+            object* head = nullptr;
+            size_t count = 0;
+        };
+
         integer* small[SMALL_MAX - SMALL_MIN + 1] = {};
-        object* spare = nullptr;            // dead integers, linked through gc_next
-        size_t spare_count = 0;
+        spares integers;
+        spares fixeds;
         object* head = nullptr;             // newest object first
         size_t count = 0;                   // objects in the list
         size_t threshold = MIN_THRESHOLD;   // see gc::should_collect()
@@ -55,10 +63,12 @@ namespace opl {
         for (integer* i : impl->small) {
             delete i;
         }
-        for (o = impl->spare; o;) {
-            object* next = o->gc_next;
-            delete o;
-            o = next;
+        for (object* first : { impl->integers.head, impl->fixeds.head }) {
+            for (o = first; o;) {
+                object* next = o->gc_next;
+                delete o;
+                o = next;
+            }
         }
         delete impl;
     }
@@ -66,6 +76,7 @@ namespace opl {
         o->gc_next = impl->head;
         impl->head = o;
         impl->count++;
+        due = due || impl->count >= impl->threshold;
     }
     integer* gc::make_integer(int64_t value) {
         if (value >= _gc::SMALL_MIN && value <= _gc::SMALL_MAX) {
@@ -76,15 +87,26 @@ namespace opl {
             }
             return shared;
         }
-        if (!impl->spare) {
+        if (!impl->integers.head) {
             return make<integer>(value);
         }
-        integer* i = static_cast<integer*>(impl->spare);
-        impl->spare = i->gc_next;
-        impl->spare_count--;
+        integer* i = static_cast<integer*>(impl->integers.head);
+        impl->integers.head = i->gc_next;
+        impl->integers.count--;
         i->val = value;
         link(i);
         return i;
+    }
+    fixed* gc::make_fixed(double value) {
+        if (!impl->fixeds.head) {
+            return make<fixed>(value);
+        }
+        fixed* f = static_cast<fixed*>(impl->fixeds.head);
+        impl->fixeds.head = f->gc_next;
+        impl->fixeds.count--;
+        f->val = value;
+        link(f);
+        return f;
     }
     void gc::mark(object* o) {
         if (!o || o->gc_marked) {
@@ -96,11 +118,9 @@ namespace opl {
     size_t gc::count() const {
         return impl->count;
     }
-    bool gc::should_collect() const {
-        return impl->count >= impl->threshold || impl->bytes >= impl->byte_threshold;
-    }
     void gc::account(size_t added) {
         impl->bytes += added;
+        due = due || impl->bytes >= impl->byte_threshold;
     }
     void gc::collect(object* const* roots, size_t root_count) {
         for (size_t i = 0; i < root_count; ++i) {
@@ -123,10 +143,12 @@ namespace opl {
                 link = &o->gc_next;
             } else {
                 *link = o->gc_next;
-                if (o->type() == object_type::_integer && impl->spare_count < _gc::MAX_SPARE) {
-                    o->gc_next = impl->spare;
-                    impl->spare = o;
-                    impl->spare_count++;
+                _gc::spares* keep = o->type() == object_type::_integer ? &impl->integers
+                    : o->type() == object_type::_fixed ? &impl->fixeds : nullptr;
+                if (keep && keep->count < _gc::MAX_SPARE) {
+                    o->gc_next = keep->head;
+                    keep->head = o;
+                    keep->count++;
                 } else {
                     delete o;
                 }
@@ -136,5 +158,6 @@ namespace opl {
         impl->threshold = std::max(_gc::MIN_THRESHOLD, impl->count * 2);
         impl->bytes = alive;
         impl->byte_threshold = std::max(_gc::MIN_BYTES, alive * 2);
+        due = false;
     }
 }

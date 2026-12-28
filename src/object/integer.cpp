@@ -144,14 +144,14 @@ namespace opl {
         case binary_op::_mul:
             return m.heap().make_integer(wrap(static_cast<u64>(val) * static_cast<u64>(b)));
         case binary_op::_div:
-            return m.heap().make<fixed>(static_cast<double>(val) / static_cast<double>(b));
+            return m.heap().make_fixed(static_cast<double>(val) / static_cast<double>(b));
         case binary_op::_i_div:
             return m.heap().make_integer(floor_div(val, b));
         case binary_op::_mod:
             return m.heap().make_integer(floor_mod(val, b));
         case binary_op::_pow:
             if (b < 0) {
-                return m.heap().make<fixed>(std::pow(static_cast<double>(val), static_cast<double>(b)));
+                return m.heap().make_fixed(std::pow(static_cast<double>(val), static_cast<double>(b)));
             }
             return m.heap().make_integer(power(val, b));
         case binary_op::_b_and:

@@ -181,7 +181,7 @@ namespace opl {
             default:
                 fail("operator %s does not work on numbers with a fraction", symbol(op));
             }
-            return m.heap().make<fixed>(r);
+            return m.heap().make_fixed(r);
         }
 
         std::string format_double(double v) {

@@ -53,6 +53,9 @@ namespace opl {
     object* list::get(size_t index) const {
         return index < impl->items.size() ? impl->items[index] : nullptr;
     }
+    void list::assign(object* const* items, size_t count) {
+        impl->items.assign(items, items + count);
+    }
     void list::append(object* value) {
         impl->items.push_back(value);
     }

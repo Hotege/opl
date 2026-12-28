@@ -306,7 +306,7 @@ namespace opl {
                     const uint64_t bits = in.get(8);
                     double number = 0;
                     std::memcpy(&number, &bits, sizeof(number));
-                    c->add_constant(heap.make<fixed>(number));
+                    c->add_constant(heap.make_fixed(number));
                     break;
                 }
                 case TAG_STRING: {
