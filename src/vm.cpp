@@ -374,9 +374,18 @@ namespace opl {
                         object* rhs = stack[--sp];
                         const integer* a = object_cast<integer>(stack[sp - 1]);
                         const integer* b = object_cast<integer>(rhs);
-                        stack[sp - 1] = boolean::get(a && b
+                        const bool r = a && b
                             ? compare_integers(op, a->value(), b->value())
-                            : stack[sp - 1]->compare(op, rhs));
+                            : stack[sp - 1]->compare(op, rhs);
+                        // A test is a comparison and a jump: do both at once, so
+                        // that no boolean goes through the stack. Code ends with
+                        // RETURN, so there is always a next instruction.
+                        if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
+                            sp--;
+                            ip = r ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
+                        } else {
+                            stack[sp - 1] = boolean::get(r);
+                        }
                         break;
                     }
 
