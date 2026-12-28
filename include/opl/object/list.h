@@ -64,7 +64,12 @@ namespace opl {
         friend class _vm;
         // Makes these the items, with one allocation: for a list literal.
         void assign(object* const* items, size_t count);
+        // call_method() with the name already looked up, for the vm.
+        object* call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc);
         class _list* impl;      // pimpl: the actual state is defined in list.cpp
+        // The state lives here, so that it needs no allocation of its own.
+        static constexpr size_t ROOM = 40;
+        alignas(void*) unsigned char room[ROOM];
     };
 }
 

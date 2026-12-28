@@ -1206,6 +1206,29 @@ TEST_F(oplVmTest, a_reused_fixed_does_not_change_one_that_is_alive) {
         "[1.0, 5001.0, 10001.0, 15001.0] 0.5 [] [0.5]\n");
 }
 
+TEST_F(oplVmTest, one_call_site_finds_the_member_of_each_class) {
+    // a and b keep x and f in different places, and the classes of make() are
+    // made anew each time, some of them after others were collected.
+    EXPECT_EQ(run("class A\npublic:\nx\nfunction f()\nreturn 1\nend\nend\n"
+        "class B\npublic:\ny\nz\nw\nv\nu\nx\nfunction f()\nreturn 2\nend\nend\n"
+        "function use(o, v)\no.x = v\nreturn o.x + o.f() * 100\nend\n"
+        "print(use(new A(), 5), use(new B(), 6), use(new A(), 7))\n"
+        "function make(n)\nclass C\npublic:\nx\nfunction f()\nreturn n\nend\nend\nreturn new C()\nend\n"
+        "i = 0\nt = 0\nwhile i < 3000\nt += use(make(i), i)\ni += 1\nend\nprint(t)\n"),
+        "105 206 107\n454348500\n");
+}
+
+TEST_F(oplVmTest, a_cached_member_still_checks_access) {
+    const char* source = "class A\nprivate:\nx\npublic:\nfunction get(o)\nreturn read(o)\nend\nend\n"
+        "function read(o)\nreturn o.x\nend\nprint(read(new A()))\n";
+    EXPECT_EQ(run(source), "error: 'x' is a private member of class 'A'\n  at read, line 10\n  at <main>, line 12");
+}
+
+TEST_F(oplVmTest, a_builtin_method_of_another_type_is_an_error) {
+    EXPECT_EQ(run("a = []\na.append(1)\nprint(a.size(), \"ab\".size(), {}.has(1))\n"), "1 2 false\n");
+    EXPECT_EQ(run("\"ab\".append(1)\n"), "error: 'string' object has no method 'append'\n  at <main>, line 1");
+}
+
 TEST_F(oplVmTest, large_strings_are_collected_long_before_there_are_many_objects) {
     EXPECT_EQ(run("base = \"x\"\ni = 0\nwhile i < 20\nbase += base\ni += 1\nend\n"
         "i = 0\nwhile i < 200\nt = base + \"y\"\ni += 1\nend\nprint(base.size())\n"), "1048576\n");

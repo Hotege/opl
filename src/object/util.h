@@ -14,6 +14,9 @@
 
 namespace opl {
     namespace tools {
+        /** @brief The builtin method with this name, or _none. */
+        builtin_method builtin_of(const char* name);
+
         /** @brief Throws runtime_error with a printf style message. */
         [[noreturn]] void fail(const char* format, ...);
 

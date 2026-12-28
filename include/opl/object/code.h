@@ -53,7 +53,9 @@ namespace opl {
         size_t emit(uint8_t byte);
         /** @brief Overwrites a byte that was emitted earlier, e.g. a jump target. */
         bool patch(size_t offset, uint8_t byte);
-        const uint8_t* bytes() const;
+        const uint8_t* bytes() const {
+            return byte_view;
+        }
         size_t byte_count() const;
 
         // ---- Constants ----
@@ -88,10 +90,14 @@ namespace opl {
         void add_parameter(const char* name);
         /** @brief Reads a parameter name, or returns nullptr if the index is invalid. */
         const char* get_parameter(size_t index) const;
-        size_t parameter_count() const;
+        size_t parameter_count() const {
+            return parameter_total;
+        }
         /** @brief Number of local variables, parameters included. */
         void set_local_count(size_t count);
-        size_t local_count() const;
+        size_t local_count() const {
+            return locals;
+        }
 
         // ---- Operand stack ----
         /**
@@ -100,7 +106,9 @@ namespace opl {
          *        enters the body, so no instruction has to check for overflow.
          */
         void set_stack_size(size_t size);
-        size_t stack_size() const;
+        size_t stack_size() const {
+            return stack;
+        }
 
         // ---- Source lines ----
         /**
@@ -129,6 +137,7 @@ namespace opl {
         void trace(gc& g) override;                 // every constant
     private:
         friend class _vm;
+        friend class _code;
         // Where the vm with this number keeps the global variable that a name
         // means, or nullptr if it has not looked it up yet. The vm caches it
         // here, so that only the first access to a global searches by name.
@@ -140,6 +149,20 @@ namespace opl {
         object* constant_at(size_t index) const {
             return index < constant_total ? constants[index] : nullptr;
         }
+        // The builtin method that a name means, worked out when it was added.
+        builtin_method builtin_at(size_t name) const {
+            return name < builtin_total ? builtins[name] : builtin_method::_none;
+        }
+        // The member of a class (a class_object::member) that was last found
+        // for a name, if it was of the class with this serial number.
+        const void* cached_member(size_t name, uint64_t serial) const {
+            return name < member_count && members[name].serial == serial ? members[name].member : nullptr;
+        }
+        void cache_member(size_t name, uint64_t serial, const void* member);
+        struct member_slot {
+            uint64_t serial;        // of the class; no class has 0
+            const void* member;
+        };
         void cache_global(uint64_t vm_id, size_t name, object** slot);
 
         class _code* impl;      // pimpl: the actual state is defined in code.cpp
@@ -149,6 +172,14 @@ namespace opl {
         object** const* slots = nullptr;    // of global variables, by name index
         size_t slot_count = 0;
         uint64_t slot_owner = 0;            // the number of the vm that slots are of
+        const uint8_t* byte_view = nullptr;
+        const builtin_method* builtins = nullptr;   // by name index
+        size_t builtin_total = 0;
+        const member_slot* members = nullptr;       // by name index
+        size_t member_count = 0;
+        size_t parameter_total = 0;
+        size_t locals = 0;
+        size_t stack = 0;
     };
 }
 

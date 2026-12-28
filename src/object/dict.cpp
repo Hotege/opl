@@ -22,6 +22,7 @@
 #include "util.h"
 
 #include <cstring>
+#include <new>
 #include <vector>
 
 namespace opl {
@@ -112,10 +113,11 @@ namespace opl {
         }
     }
 
-    dict::dict() : object(object_type::_dict), impl(new _dict()) {
+    dict::dict() : object(object_type::_dict), impl(new (room) _dict()) {
+        static_assert(sizeof(_dict) <= ROOM && alignof(_dict) <= alignof(void*), "ROOM in dict.h is too small");
     }
     dict::~dict() {
-        delete impl;
+        impl->~_dict();
     }
     size_t dict::size() const {
         return impl->live;
@@ -262,25 +264,32 @@ namespace opl {
         set(m, key, value);
     }
     object* dict::call_method(vm& m, const char* name, object** args, size_t argc) {
-        if (std::strcmp(name, "size") == 0) {
+        return call_builtin(m, tools::builtin_of(name), name, args, argc);
+    }
+    object* dict::call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc) {
+        switch (method) {
+        case builtin_method::_size: {
             check_arguments(name, argc, 0);
             return m.heap().make_integer(static_cast<int64_t>(size()));
         }
-        if (std::strcmp(name, "has") == 0) {
+        case builtin_method::_has: {
             check_arguments(name, argc, 1);
             return boolean::get(get(args[0]) != nullptr);
         }
-        if (std::strcmp(name, "remove") == 0) {
+        case builtin_method::_remove: {
             check_arguments(name, argc, 1);
             if (!remove(args[0])) {
                 tools::fail("key not found: %s", tools::element_text(m, args[0]).c_str());
             }
             return null::get();
         }
-        if (std::strcmp(name, "clear") == 0) {
+        case builtin_method::_clear: {
             check_arguments(name, argc, 0);
             clear();
             return null::get();
+        }
+        default:
+            break;
         }
         return object::call_method(m, name, args, argc);
     }

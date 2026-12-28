@@ -134,6 +134,8 @@ namespace opl {
         void set_attr(vm& m, const char* name, object* value) override;
         void trace(gc& g) override;
     private:
+        friend class _vm;
+        uint64_t serial;            // never used by another class, for the caches of the vm
         class _class_object* impl;  // pimpl: no STL type in the class layout
     };
 }

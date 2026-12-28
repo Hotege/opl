@@ -17,14 +17,16 @@
 namespace opl {
     instance::instance(class_object* _cls) : object(object_type::_instance), klass(_cls), slots(nullptr), slot_total(_cls->field_count()) {
         if (slot_total) {
-            slots = new object*[slot_total];
+            slots = slot_total <= INLINE_SLOTS ? few : new object*[slot_total];
             for (size_t i = 0; i < slot_total; ++i) {
                 slots[i] = null::get();
             }
         }
     }
     instance::~instance() {
-        delete[] slots;
+        if (slots != few) {
+            delete[] slots;
+        }
     }
     class_object* instance::cls() const {
         return klass;

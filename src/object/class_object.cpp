@@ -10,6 +10,7 @@
 
 #include "util.h"
 
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -32,7 +33,11 @@ namespace opl {
         size_t field_total = 0;         // the slots of an instance
     };
 
-    class_object::class_object(const char* _name, class_object* _base) : object(object_type::_class_object), impl(new _class_object()) {
+    namespace {
+        std::atomic<uint64_t> next_serial{ 1 };
+    }
+
+    class_object::class_object(const char* _name, class_object* _base) : object(object_type::_class_object), serial(next_serial++), impl(new _class_object()) {
         impl->name = _name ? _name : "";
         impl->base = _base;
         if (_base) {

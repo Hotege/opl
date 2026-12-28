@@ -44,8 +44,11 @@ namespace opl {
         void trace(gc& g) override;                 // the class and every field
     private:
         class_object* klass;
-        object** slots;         // owned array of slot_total pointers, never nullptr inside
+        friend class _vm;
+        static constexpr size_t INLINE_SLOTS = 4;
+        object** slots;         // slot_total pointers, never nullptr inside: few, or an owned array
         size_t slot_total;
+        object* few[INLINE_SLOTS];
     };
 }
 
