@@ -401,6 +401,7 @@ namespace opl {
                         for (size_t i = 0; i < count; ++i) {
                             l->append(items[i]);
                         }
+                        heap.account(l->memory_size());
                         sp -= count;
                         stack[sp++] = l;
                         break;

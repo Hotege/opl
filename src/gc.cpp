@@ -22,6 +22,8 @@ namespace opl {
     public:
         // Collect once this many objects are alive; adjusted after every collection.
         static constexpr size_t MIN_THRESHOLD = 1024;
+        // Or once the contents of the objects take this many bytes.
+        static constexpr size_t MIN_BYTES = 8 * 1024 * 1024;
 
         // The integers in this range are made once, when first asked for. They
         // are not in the list and stay marked, so the collector leaves them alone.
@@ -37,6 +39,8 @@ namespace opl {
         size_t count = 0;                   // objects in the list
         size_t threshold = MIN_THRESHOLD;   // see gc::should_collect()
         std::vector<object*> gray;          // marked, but not traced yet
+        size_t bytes = 0;                   // contents: alive at the last collection, plus added since
+        size_t byte_threshold = MIN_BYTES;
     };
 
     gc::gc() : impl(new _gc()) {
@@ -93,7 +97,10 @@ namespace opl {
         return impl->count;
     }
     bool gc::should_collect() const {
-        return impl->count >= impl->threshold;
+        return impl->count >= impl->threshold || impl->bytes >= impl->byte_threshold;
+    }
+    void gc::account(size_t added) {
+        impl->bytes += added;
     }
     void gc::collect(object* const* roots, size_t root_count) {
         for (size_t i = 0; i < root_count; ++i) {
@@ -107,10 +114,12 @@ namespace opl {
         // Sweep. link points at the pointer that refers to o, so o can be
         // unlinked without a separate previous pointer.
         object** link = &impl->head;
+        size_t alive = 0;
         while (*link) {
             object* o = *link;
             if (o->gc_marked) {
                 o->gc_marked = false;
+                alive += o->memory_size();
                 link = &o->gc_next;
             } else {
                 *link = o->gc_next;
@@ -125,5 +134,7 @@ namespace opl {
             }
         }
         impl->threshold = std::max(_gc::MIN_THRESHOLD, impl->count * 2);
+        impl->bytes = alive;
+        impl->byte_threshold = std::max(_gc::MIN_BYTES, alive * 2);
     }
 }

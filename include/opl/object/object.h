@@ -33,6 +33,7 @@ namespace opl {
     class OPL_EXPORT vm;        // owns the collector, see vm.h
     class OPL_EXPORT gc;        // mark and sweep collector, see gc.h
     class OPL_EXPORT string;
+    class OPL_EXPORT integer;
     class OPL_EXPORT function;
     class OPL_EXPORT class_object;
 
@@ -204,6 +205,12 @@ namespace opl {
         /** @brief x.name = value. Default: a runtime error, like get_attr(). */
         virtual void set_attr(vm& m, const char* name, object* value);
 
+        /**
+         * @brief Bytes that the contents of this object take besides the object
+         *        itself, roughly. Default: 0. The collector uses it to decide
+         *        when to run.
+         */
+        virtual size_t memory_size() const;
         /**
          * @brief Tells the collector about every object this one refers to,
          *        by calling g.mark() on each. Default: refers to nothing.

@@ -53,6 +53,7 @@ namespace opl {
         void append(const char* _data, size_t _size);
 
         const char* type_name() const override;
+        size_t memory_size() const override;
         bool truthy() const override;               // false when empty
         size_t hash() const override;               // of the bytes
         bool equals(const object* rhs) const override;

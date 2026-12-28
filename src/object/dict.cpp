@@ -154,6 +154,7 @@ namespace opl {
         }
         impl->slots[slot] = impl->entries.size();
         impl->entries.push_back({ key, value, hash });
+        m.heap().account(sizeof(impl->entries[0]) + 2 * sizeof(impl->slots[0]));
         impl->live++;
     }
     bool dict::remove(const object* key) {
@@ -193,6 +194,9 @@ namespace opl {
         key = impl->entries[index].key;
         value = impl->entries[index].value;
         return true;
+    }
+    size_t dict::memory_size() const {
+        return impl->entries.capacity() * sizeof(impl->entries[0]) + impl->slots.capacity() * sizeof(impl->slots[0]);
     }
     const char* dict::type_name() const {
         return "dict";

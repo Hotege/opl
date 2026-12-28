@@ -12,8 +12,6 @@
 #include <utility>
 
 namespace opl {
-    class OPL_EXPORT integer;
-
     /**
      * @brief Owner of every object of an opl program.
      *
@@ -42,6 +40,7 @@ namespace opl {
         T* make(Args&&... args) {
             T* o = new T(std::forward<Args>(args)...);
             link(o);
+            account(o->memory_size());
             return o;
         }
         /**
@@ -62,7 +61,13 @@ namespace opl {
         /** @brief Number of objects that are alive. */
         size_t count() const;
         /**
-         * @brief Whether enough objects were made since the last collection to
+         * @brief Tells the collector that the contents of an object grew by
+         *        about this many bytes, so that a program that makes few but
+         *        large objects is collected too.
+         */
+        void account(size_t added);
+        /**
+         * @brief Whether enough objects or bytes were made since the last collection to
          *        make another one worthwhile. Only a hint.
          */
         bool should_collect() const;

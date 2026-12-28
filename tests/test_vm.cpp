@@ -1198,3 +1198,10 @@ TEST_F(oplVmTest, a_very_long_chain_does_not_exhaust_the_stack) {
         "a = new A()\na.x = a\nb = a" + repeat(".x.me()", N) + "\na" + repeat(".x", N) + ".x = 2\nprint(a.x, b)"),
         "2 <A object>\n");
 }
+
+TEST_F(oplVmTest, large_strings_are_collected_long_before_there_are_many_objects) {
+    EXPECT_EQ(run("base = \"x\"\ni = 0\nwhile i < 20\nbase += base\ni += 1\nend\n"
+        "i = 0\nwhile i < 200\nt = base + \"y\"\ni += 1\nend\nprint(base.size())\n"), "1048576\n");
+    // 200 strings of 1 MiB were made. Few of the dead ones may still be there.
+    EXPECT_LT(vm.heap().count(), 60u);
+}

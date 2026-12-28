@@ -63,6 +63,7 @@ namespace opl {
         bool get_entry(object*& key, object*& value, size_t index) const;
 
         const char* type_name() const override;
+        size_t memory_size() const override;
         bool truthy() const override;               // false when empty
         size_t hash() const override;               // always throws
         bool equals(const object* rhs) const override;

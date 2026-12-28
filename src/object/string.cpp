@@ -78,6 +78,9 @@ namespace opl {
             impl->bytes.append(_data, _size);
         }
     }
+    size_t string::memory_size() const {
+        return impl->bytes.capacity();
+    }
     const char* string::type_name() const {
         return "string";
     }
@@ -104,6 +107,7 @@ namespace opl {
         }
         string* result = m.heap().make<string>(data(), size());
         result->append(s->data(), s->size());
+        m.heap().account(s->size());
         return result;
     }
     object* string::assign_op(vm& m, binary_op op, object* rhs) {
@@ -113,6 +117,7 @@ namespace opl {
             // the error for a wrong operand.
             return object::assign_op(m, op, rhs);
         }
+        m.heap().account(s->size());        // before the append: s may be this
         append(s->data(), s->size());
         return this;
     }

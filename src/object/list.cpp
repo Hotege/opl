@@ -56,6 +56,9 @@ namespace opl {
     void list::append(object* value) {
         impl->items.push_back(value);
     }
+    size_t list::memory_size() const {
+        return impl->items.capacity() * sizeof(object*);
+    }
     const char* list::type_name() const {
         return "list";
     }
@@ -114,12 +117,14 @@ namespace opl {
         if (std::strcmp(name, "append") == 0) {
             check_arguments(name, argc, 1);
             append(args[0]);
+            m.heap().account(sizeof(object*));
             return null::get();
         }
         if (std::strcmp(name, "insert") == 0) {
             check_arguments(name, argc, 2);
             const size_t i = check_index(args[0], size() + 1);
             impl->items.insert(impl->items.begin() + i, args[1]);
+            m.heap().account(sizeof(object*));
             return null::get();
         }
         if (std::strcmp(name, "pop") == 0) {

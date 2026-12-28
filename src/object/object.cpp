@@ -79,6 +79,9 @@ namespace opl {
     void object::set_attr(vm&, const char* name, object*) {
         tools::fail("'%s' object has no attribute '%s'", type_name(), name);
     }
+    size_t object::memory_size() const {
+        return 0;
+    }
     void object::trace(gc&) {
     }
 }
