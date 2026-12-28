@@ -22,7 +22,7 @@ namespace opl {
      * changes, or an opcode, its operands or the numbering of the opcodes, of
      * the operators or of the member flags changes.
      */
-    constexpr uint16_t BYTECODE_VERSION = 1;
+    constexpr uint16_t BYTECODE_VERSION = 2;
 
     /**
      * @brief Saves a compiled program as one file, and loads it again.

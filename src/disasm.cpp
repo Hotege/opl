@@ -117,6 +117,7 @@ namespace opl {
             }
             case opcode::_jump:
             case opcode::_jump_if_false:
+            case opcode::_jump_if_true:
             case opcode::_jump_if_false_or_pop:
             case opcode::_jump_if_true_or_pop:
                 return target(read_u32(ins + 1));

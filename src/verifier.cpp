@@ -243,6 +243,7 @@ namespace opl {
                         reach(position(read_u32(p + 1)), d);
                         break;
                     case opcode::_jump_if_false:
+                    case opcode::_jump_if_true:
                         reach(position(read_u32(p + 1)), after);
                         reach(i + 1, after);
                         break;
@@ -272,6 +273,7 @@ namespace opl {
                 case opcode::_pop:
                 case opcode::_return:
                 case opcode::_jump_if_false:
+                case opcode::_jump_if_true:
                 case opcode::_jump_if_false_or_pop:
                 case opcode::_jump_if_true_or_pop:
                     return 1;

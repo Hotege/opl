@@ -635,6 +635,11 @@ namespace opl {
                         ip = stack[--sp]->truthy() ? ip + 4 : target;
                         break;
                     }
+                    case opcode::_jump_if_true: {
+                        const uint8_t* target = f->body->bytes() + read_u32(ip);
+                        ip = stack[--sp]->truthy() ? target : ip + 4;
+                        break;
+                    }
                     case opcode::_jump_if_false_or_pop: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
                         if (stack[sp - 1]->truthy()) {

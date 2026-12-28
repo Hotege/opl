@@ -268,7 +268,7 @@ print(s, b.name)
         EXPECT_TRUE(has(error_of(bad), "checksum"));
         bad = good;
         bad[4] = 9;
-        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 1)"));
+        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 2)"));
     }
 
     // Damage that the checksum does not catch must end in an error or in a
