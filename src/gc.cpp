@@ -11,6 +11,7 @@
  */
 
 #include <opl/gc.h>
+#include <opl/object/integer.h>
 
 #include <algorithm>
 #include <vector>
@@ -22,6 +23,16 @@ namespace opl {
         // Collect once this many objects are alive; adjusted after every collection.
         static constexpr size_t MIN_THRESHOLD = 1024;
 
+        // The integers in this range are made once, when first asked for. They
+        // are not in the list and stay marked, so the collector leaves them alone.
+        static constexpr int64_t SMALL_MIN = -128;
+        static constexpr int64_t SMALL_MAX = 1023;
+        // At most this many dead integers are kept to be used again.
+        static constexpr size_t MAX_SPARE = 65536;
+
+        integer* small[SMALL_MAX - SMALL_MIN + 1] = {};
+        object* spare = nullptr;            // dead integers, linked through gc_next
+        size_t spare_count = 0;
         object* head = nullptr;             // newest object first
         size_t count = 0;                   // objects in the list
         size_t threshold = MIN_THRESHOLD;   // see gc::should_collect()
@@ -37,12 +48,39 @@ namespace opl {
             delete o;
             o = next;
         }
+        for (integer* i : impl->small) {
+            delete i;
+        }
+        for (o = impl->spare; o;) {
+            object* next = o->gc_next;
+            delete o;
+            o = next;
+        }
         delete impl;
     }
     void gc::link(object* o) {
         o->gc_next = impl->head;
         impl->head = o;
         impl->count++;
+    }
+    integer* gc::make_integer(int64_t value) {
+        if (value >= _gc::SMALL_MIN && value <= _gc::SMALL_MAX) {
+            integer*& shared = impl->small[value - _gc::SMALL_MIN];
+            if (!shared) {
+                shared = new integer(value);
+                shared->gc_marked = true;
+            }
+            return shared;
+        }
+        if (!impl->spare) {
+            return make<integer>(value);
+        }
+        integer* i = static_cast<integer*>(impl->spare);
+        impl->spare = i->gc_next;
+        impl->spare_count--;
+        i->val = value;
+        link(i);
+        return i;
     }
     void gc::mark(object* o) {
         if (!o || o->gc_marked) {
@@ -76,7 +114,13 @@ namespace opl {
                 link = &o->gc_next;
             } else {
                 *link = o->gc_next;
-                delete o;
+                if (o->type() == object_type::_integer && impl->spare_count < _gc::MAX_SPARE) {
+                    o->gc_next = impl->spare;
+                    impl->spare = o;
+                    impl->spare_count++;
+                } else {
+                    delete o;
+                }
                 impl->count--;
             }
         }

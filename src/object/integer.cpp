@@ -115,9 +115,9 @@ namespace opl {
     object* integer::unary(vm& m, unary_op op) {
         switch (op) {
         case unary_op::_neg:
-            return m.heap().make<integer>(wrap(u64(0) - static_cast<u64>(val)));
+            return m.heap().make_integer(wrap(u64(0) - static_cast<u64>(val)));
         case unary_op::_b_not:
-            return m.heap().make<integer>(~val);
+            return m.heap().make_integer(~val);
         }
         return object::unary(m, op);
     }
@@ -138,31 +138,31 @@ namespace opl {
         const int64_t b = i->val;
         switch (op) {
         case binary_op::_add:
-            return m.heap().make<integer>(wrap(static_cast<u64>(val) + static_cast<u64>(b)));
+            return m.heap().make_integer(wrap(static_cast<u64>(val) + static_cast<u64>(b)));
         case binary_op::_sub:
-            return m.heap().make<integer>(wrap(static_cast<u64>(val) - static_cast<u64>(b)));
+            return m.heap().make_integer(wrap(static_cast<u64>(val) - static_cast<u64>(b)));
         case binary_op::_mul:
-            return m.heap().make<integer>(wrap(static_cast<u64>(val) * static_cast<u64>(b)));
+            return m.heap().make_integer(wrap(static_cast<u64>(val) * static_cast<u64>(b)));
         case binary_op::_div:
             return m.heap().make<fixed>(static_cast<double>(val) / static_cast<double>(b));
         case binary_op::_i_div:
-            return m.heap().make<integer>(floor_div(val, b));
+            return m.heap().make_integer(floor_div(val, b));
         case binary_op::_mod:
-            return m.heap().make<integer>(floor_mod(val, b));
+            return m.heap().make_integer(floor_mod(val, b));
         case binary_op::_pow:
             if (b < 0) {
                 return m.heap().make<fixed>(std::pow(static_cast<double>(val), static_cast<double>(b)));
             }
-            return m.heap().make<integer>(power(val, b));
+            return m.heap().make_integer(power(val, b));
         case binary_op::_b_and:
-            return m.heap().make<integer>(val & b);
+            return m.heap().make_integer(val & b);
         case binary_op::_b_or:
-            return m.heap().make<integer>(val | b);
+            return m.heap().make_integer(val | b);
         case binary_op::_b_xor:
-            return m.heap().make<integer>(val ^ b);
+            return m.heap().make_integer(val ^ b);
         case binary_op::_l_shift:
         case binary_op::_r_shift:
-            return m.heap().make<integer>(shift(op, val, b));
+            return m.heap().make_integer(shift(op, val, b));
         }
         return object::binary(m, op, rhs);
     }

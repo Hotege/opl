@@ -12,6 +12,8 @@
 #include <utility>
 
 namespace opl {
+    class OPL_EXPORT integer;
+
     /**
      * @brief Owner of every object of an opl program.
      *
@@ -42,6 +44,14 @@ namespace opl {
             link(o);
             return o;
         }
+        /**
+         * @brief An integer with this value: what + and the other operators
+         *        give. Use it rather than make<integer>().
+         *
+         * Integers are immutable, so a small one is made once and then shared,
+         * and the memory of one that was freed is used again.
+         */
+        integer* make_integer(int64_t value);
         /**
          * @brief Marks an object as reachable and queues it to be traced.
          *

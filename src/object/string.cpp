@@ -149,7 +149,7 @@ namespace opl {
     object* string::call_method(vm& m, const char* name, object** args, size_t argc) {
         if (std::strcmp(name, "size") == 0) {
             check_no_arguments(name, argc);
-            return m.heap().make<integer>(static_cast<int64_t>(size()));
+            return m.heap().make_integer(static_cast<int64_t>(size()));
         }
         if (std::strcmp(name, "clear") == 0) {
             check_no_arguments(name, argc);

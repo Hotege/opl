@@ -221,7 +221,7 @@ namespace opl {
             case binary_op::_b_xor: result = x ^ y; break;
             default:                return nullptr;
             }
-            return heap.make<integer>(static_cast<int64_t>(result));
+            return heap.make_integer(static_cast<int64_t>(result));
         }
         static bool compare_integers(compare_op op, int64_t a, int64_t b) {
             switch (op) {
