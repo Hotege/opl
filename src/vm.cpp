@@ -53,7 +53,7 @@ namespace opl {
                 if (i > 0) {
                     m.write(" ", 1);
                 }
-                const string* text = args[i]->to_string(m);
+                const string* text = ops::to_string(m, args[i]);
                 m.write(text->data(), text->size());
             }
             m.write("\n", 1);
@@ -228,15 +228,17 @@ namespace opl {
 
         // a op b for the common operators on two integers, or nullptr for
         // everything else, which the objects themselves handle.
+        // Only integers that are held in their pointers are handled here, which
+        // is nearly all of them.
         object* integer_result(binary_op op, const object* lhs, const object* rhs) {
-            const integer* a = object_cast<integer>(lhs);
-            const integer* b = object_cast<integer>(rhs);
-            if (!a || !b) {
+            if (!ops::both_small(lhs, rhs)) {
                 return nullptr;
             }
+            const int64_t a = ops::small_value(lhs);
+            const int64_t b = ops::small_value(rhs);
             // In uint64_t, which wraps, as integer::binary does.
-            const uint64_t x = static_cast<uint64_t>(a->value());
-            const uint64_t y = static_cast<uint64_t>(b->value());
+            const uint64_t x = static_cast<uint64_t>(a);
+            const uint64_t y = static_cast<uint64_t>(b);
             uint64_t result = 0;
             switch (op) {
             case binary_op::_add:   result = x + y; break;
@@ -249,8 +251,8 @@ namespace opl {
             // integer::binary, which has the rules and the errors for them.
             case binary_op::_i_div:
             case binary_op::_mod: {
-                const int64_t p = a->value();
-                const int64_t q = b->value();
+                const int64_t p = a;
+                const int64_t q = b;
                 if (q == 0 || q == -1) {
                     return nullptr;
                 }
@@ -270,7 +272,7 @@ namespace opl {
                 if (y > 63) {
                     return nullptr;
                 }
-                const int64_t p = a->value();
+                const int64_t p = a;
                 return heap.make_integer(p < 0 ? ~(~p >> y) : p >> y);
             }
             default:                return nullptr;
@@ -299,9 +301,9 @@ namespace opl {
             }
         }
         static bool compare_values(compare_op op, const object* lhs, const object* rhs) {
-            const integer* a = object_cast<integer>(lhs);
-            const integer* b = object_cast<integer>(rhs);
-            return a && b ? compare_integers(op, a->value(), b->value()) : lhs->compare(op, rhs);
+            return ops::both_small(lhs, rhs)
+                ? compare_integers(op, ops::small_value(lhs), ops::small_value(rhs))
+                : ops::compare(lhs, op, rhs);
         }
 
         // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
@@ -415,37 +417,37 @@ namespace opl {
                     // ---- Operators ----
                     case opcode::_unary: {
                         const unary_op op = static_cast<unary_op>(*ip++);
-                        stack[sp - 1] = stack[sp - 1]->unary(m, op);
+                        stack[sp - 1] = ops::unary(m, op, stack[sp - 1]);
                         break;
                     }
                     case opcode::_not:
-                        stack[sp - 1] = boolean::get(!stack[sp - 1]->truthy());
+                        stack[sp - 1] = boolean::get(!ops::truthy(stack[sp - 1]));
                         break;
                     case opcode::_to_bool:
-                        stack[sp - 1] = boolean::get(stack[sp - 1]->truthy());
+                        stack[sp - 1] = boolean::get(ops::truthy(stack[sp - 1]));
                         break;
                     case opcode::_binary: {
                         const binary_op op = static_cast<binary_op>(*ip++);
                         object* rhs = stack[--sp];
                         object* result = integer_result(op, stack[sp - 1], rhs);
-                        stack[sp - 1] = result ? result : stack[sp - 1]->binary(m, op, rhs);
+                        stack[sp - 1] = result ? result : ops::binary(m, stack[sp - 1], op, rhs);
                         break;
                     }
                     case opcode::_assign_op: {
                         const binary_op op = static_cast<binary_op>(*ip++);
                         object* rhs = stack[--sp];
                         object* result = integer_result(op, stack[sp - 1], rhs);
-                        stack[sp - 1] = result ? result : stack[sp - 1]->assign_op(m, op, rhs);
+                        stack[sp - 1] = result ? result : ops::assign_op(m, stack[sp - 1], op, rhs);
                         break;
                     }
                     case opcode::_eq: {
                         object* rhs = stack[--sp];
-                        test(stack[sp - 1]->equals(rhs), ip, f);
+                        test(ops::equals(stack[sp - 1], rhs), ip, f);
                         break;
                     }
                     case opcode::_ne: {
                         object* rhs = stack[--sp];
-                        test(!stack[sp - 1]->equals(rhs), ip, f);
+                        test(!ops::equals(stack[sp - 1], rhs), ip, f);
                         break;
                     }
                     case opcode::_compare: {
@@ -465,7 +467,7 @@ namespace opl {
                         object* rhs = f->body->constant_at(read_u16(ip + 1));
                         ip += 3;
                         object* result = integer_result(op, stack[sp - 1], rhs);
-                        stack[sp - 1] = result ? result : stack[sp - 1]->binary(m, op, rhs);
+                        stack[sp - 1] = result ? result : ops::binary(m, stack[sp - 1], op, rhs);
                         break;
                     }
                     case opcode::_assign_const: {
@@ -473,7 +475,7 @@ namespace opl {
                         object* rhs = f->body->constant_at(read_u16(ip + 1));
                         ip += 3;
                         object* result = integer_result(op, stack[sp - 1], rhs);
-                        stack[sp - 1] = result ? result : stack[sp - 1]->assign_op(m, op, rhs);
+                        stack[sp - 1] = result ? result : ops::assign_op(m, stack[sp - 1], op, rhs);
                         break;
                     }
                     case opcode::_compare_const: {
@@ -492,7 +494,7 @@ namespace opl {
                             tools::fail("internal error: a local variable was read before it was assigned");
                         }
                         object* result = integer_result(op, slot, rhs);
-                        slot = result ? result : slot->assign_op(m, op, rhs);
+                        slot = result ? result : ops::assign_op(m, slot, op, rhs);
                         break;
                     }
 
@@ -521,14 +523,14 @@ namespace opl {
                     }
                     case opcode::_get_index: {
                         object* key = stack[--sp];
-                        stack[sp - 1] = stack[sp - 1]->get_index(m, key);
+                        stack[sp - 1] = ops::get_index(m, stack[sp - 1], key);
                         break;
                     }
                     case opcode::_set_index: {
                         object* value = stack[--sp];
                         object* key = stack[--sp];
                         object* target = stack[--sp];
-                        target->set_index(m, key, value);
+                        ops::set_index(m, target, key, value);
                         break;
                     }
                     // A field of an instance is read and written here. Everything
@@ -544,7 +546,7 @@ namespace opl {
                                 break;
                             }
                         }
-                        stack[sp - 1] = stack[sp - 1]->get_attr(m, f->body->get_name(index));
+                        stack[sp - 1] = ops::get_attr(m, stack[sp - 1], f->body->get_name(index));
                         break;
                     }
                     case opcode::_set_attr: {
@@ -560,7 +562,7 @@ namespace opl {
                                 break;
                             }
                         }
-                        target->set_attr(m, f->body->get_name(index), value);
+                        ops::set_attr(m, target, f->body->get_name(index), value);
                         break;
                     }
                     case opcode::_dup:
@@ -587,7 +589,7 @@ namespace opl {
                             f = &frames.back();
                             ip = f->ip;
                         } else {
-                            object* result = callee->call(m, &stack[sp - argc], argc);
+                            object* result = ops::call(m, callee, &stack[sp - argc], argc);
                             sp -= argc + 1;
                             stack[sp++] = result;
                         }
@@ -601,7 +603,7 @@ namespace opl {
                         object** args = &stack[sp - argc];
                         object* result = nullptr;
                         function* fn = nullptr;
-                        switch (receiver->type()) {
+                        switch (ops::type(receiver)) {
                         case object_type::_list:
                             result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
@@ -623,9 +625,9 @@ namespace opl {
                         [[fallthrough]];        // for the error
                         default: {
                             const char* name = f->body->get_name(index);
-                            fn = receiver->find_method(m, name);
+                            fn = ops::find_method(m, receiver, name);
                             if (!fn) {
-                                result = receiver->call_method(m, name, args, argc);
+                                result = ops::call_method(m, receiver, name, args, argc);
                             }
                             break;
                         }
@@ -666,7 +668,7 @@ namespace opl {
                         const size_t argc = *ip++;
                         class_object* cls = object_cast<class_object>(stack[sp - argc - 1]);
                         if (!cls) {
-                            tools::fail("'%s' object is not a class", stack[sp - argc - 1]->type_name());
+                            tools::fail("'%s' object is not a class", ops::type_name(stack[sp - argc - 1]));
                         }
                         function* init = cls->constructor(m.running_class());
                         if (!init && argc != 0) {
@@ -720,7 +722,7 @@ namespace opl {
                         if (has_base) {
                             base = object_cast<class_object>(items[next++]);
                             if (!base) {
-                                tools::fail("'%s' object cannot be a base class", items[0]->type_name());
+                                tools::fail("'%s' object cannot be a base class", ops::type_name(items[0]));
                             }
                         }
                         class_object* cls = heap.make<class_object>(class_name, base);
@@ -792,17 +794,17 @@ namespace opl {
                     }
                     case opcode::_jump_if_false: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
-                        ip = stack[--sp]->truthy() ? ip + 4 : target;
+                        ip = ops::truthy(stack[--sp]) ? ip + 4 : target;
                         break;
                     }
                     case opcode::_jump_if_true: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
-                        ip = stack[--sp]->truthy() ? target : ip + 4;
+                        ip = ops::truthy(stack[--sp]) ? target : ip + 4;
                         break;
                     }
                     case opcode::_jump_if_false_or_pop: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
-                        if (stack[sp - 1]->truthy()) {
+                        if (ops::truthy(stack[sp - 1])) {
                             sp--;
                             ip += 4;
                         } else {
@@ -812,7 +814,7 @@ namespace opl {
                     }
                     case opcode::_jump_if_true_or_pop: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
-                        if (stack[sp - 1]->truthy()) {
+                        if (ops::truthy(stack[sp - 1])) {
                             ip = target;
                         } else {
                             sp--;

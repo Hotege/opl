@@ -69,7 +69,7 @@ namespace opl {
                     if (first_removed == EMPTY) {
                         first_removed = i;
                     }
-                } else if (entries[s].hash == hash && entries[s].key->eql(key)) {
+                } else if (entries[s].hash == hash && ops::eql(entries[s].key, key)) {
                     free_slot = i;
                     return s;
                 }
@@ -126,15 +126,15 @@ namespace opl {
         if (impl->live == 0) {
             // Still reject a key that cannot be hashed, so d[{}] is an error
             // whether the dict is empty or not.
-            key->hash();
+            ops::hash(key);
             return nullptr;
         }
         size_t slot;
-        const size_t found = impl->find(key, _dict::mix(key->hash()), slot);
+        const size_t found = impl->find(key, _dict::mix(ops::hash(key)), slot);
         return found == _dict::EMPTY ? nullptr : impl->entries[found].value;
     }
     void dict::set(vm& m, object* key, object* value) {
-        const size_t hash = _dict::mix(key->hash());    // may throw: done before any change
+        const size_t hash = _dict::mix(ops::hash(key));    // may throw: done before any change
         // Keep the table at most half full, counting removed markers: a probe
         // needs an EMPTY slot to stop at.
         if (impl->slots.empty() || (impl->used + 1) * 2 > impl->slots.size()) {
@@ -161,11 +161,11 @@ namespace opl {
     }
     bool dict::remove(const object* key) {
         if (impl->live == 0) {
-            key->hash();    // same check as get()
+            ops::hash(key);    // same check as get()
             return false;
         }
         size_t slot;
-        const size_t found = impl->find(key, _dict::mix(key->hash()), slot);
+        const size_t found = impl->find(key, _dict::mix(ops::hash(key)), slot);
         if (found == _dict::EMPTY) {
             return false;
         }
@@ -226,7 +226,7 @@ namespace opl {
                 continue;
             }
             const object* theirs = other->get(e.key);
-            if (!theirs || !e.value->equals(theirs)) {
+            if (!theirs || !ops::equals(e.value, theirs)) {
                 return false;
             }
         }

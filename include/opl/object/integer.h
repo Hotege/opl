@@ -1,6 +1,9 @@
 /**
  * @file integer.h
  * @brief The integer type: a 64-bit signed integer.
+ *
+ * On a 64-bit machine an integer from -2^62 to 2^62 - 1 is held in the pointer
+ * and has no object (see ops). This class holds the others.
  */
 
 #ifndef _OPL_INTEGER_
@@ -49,9 +52,20 @@ namespace opl {
         object* binary(vm& m, binary_op op, object* rhs) override;
         bool compare(compare_op op, const object* rhs) const override;
     private:
-        friend class gc;            // reuses a dead integer for a new value
         int64_t val;
     };
+
+    inline bool ops::to_integer(const object* o, int64_t& value) {
+        if (is_small(o)) {
+            value = small_value(o);
+            return true;
+        }
+        if (o && o->tag == object_type::_integer) {
+            value = static_cast<const integer*>(o)->value();
+            return true;
+        }
+        return false;
+    }
 }
 
 #endif

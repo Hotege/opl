@@ -96,8 +96,9 @@ namespace opl {
         return std::hash<int64_t>()(val);
     }
     bool integer::equals(const object* rhs) const {
-        if (auto i = object_cast<integer>(rhs)) {
-            return val == i->val;
+        int64_t i = 0;
+        if (ops::to_integer(rhs, i)) {
+            return val == i;
         }
         if (auto f = object_cast<fixed>(rhs)) {
             return tools::compare_int_double(val, f->value()) == 0;
@@ -105,8 +106,8 @@ namespace opl {
         return false;
     }
     bool integer::eql(const object* rhs) const {
-        auto i = object_cast<integer>(rhs);
-        return i && val == i->val;
+        int64_t i = 0;
+        return ops::to_integer(rhs, i) && val == i;
     }
     string* integer::to_string(vm& m) const {
         const std::string text = std::to_string(val);
@@ -131,11 +132,10 @@ namespace opl {
             }
             return object::binary(m, op, rhs);
         }
-        auto i = object_cast<integer>(rhs);
-        if (!i) {
+        int64_t b = 0;
+        if (!ops::to_integer(rhs, b)) {
             return object::binary(m, op, rhs);
         }
-        const int64_t b = i->val;
         switch (op) {
         case binary_op::_add:
             return m.heap().make_integer(wrap(static_cast<u64>(val) + static_cast<u64>(b)));
@@ -167,8 +167,9 @@ namespace opl {
         return object::binary(m, op, rhs);
     }
     bool integer::compare(compare_op op, const object* rhs) const {
-        if (auto i = object_cast<integer>(rhs)) {
-            return tools::satisfies(op, val < i->val ? -1 : (val > i->val ? 1 : 0));
+        int64_t i = 0;
+        if (ops::to_integer(rhs, i)) {
+            return tools::satisfies(op, val < i ? -1 : (val > i ? 1 : 0));
         }
         if (auto f = object_cast<fixed>(rhs)) {
             return tools::satisfies(op, tools::compare_int_double(val, f->value()));

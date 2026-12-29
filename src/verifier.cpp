@@ -122,12 +122,12 @@ namespace opl {
                 // A constant that an instruction may take as its right operand.
                 const auto operand = [&](size_t i) {
                     return c->get_constant(value, i) &&
-                        (object_cast<integer>(value) || object_cast<fixed>(value) || object_cast<string>(value));
+                        (ops::type(value) == object_type::_integer || object_cast<fixed>(value) || object_cast<string>(value));
                 };
                 switch (static_cast<opcode>(p[0])) {
                 case opcode::_load_const:
                     return c->get_constant(value, read_u16(p + 1)) &&
-                        (object_cast<integer>(value) || object_cast<fixed>(value));
+                        (ops::type(value) == object_type::_integer || object_cast<fixed>(value));
                 case opcode::_load_string:
                 case opcode::_load_literal:
                     return c->get_constant(value, read_u16(p + 1)) && object_cast<string>(value);

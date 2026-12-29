@@ -45,12 +45,7 @@ namespace opl {
         // Or once the contents of the objects take this many bytes.
         static constexpr size_t MIN_BYTES = 8 * 1024 * 1024;
 
-        // The integers in this range are made once, when first asked for. They
-        // are not in the list and stay marked, so the collector leaves them alone.
-        static constexpr int64_t SMALL_MIN = -128;
-        static constexpr int64_t SMALL_MAX = 1023;
-        // At most this many dead integers, and as many fixeds, are kept to be
-        // used again.
+        // At most this many dead fixeds are kept to be used again.
         static constexpr size_t MAX_SPARE = 65536;
         // Free blocks are kept up to this many bytes, or up to as many as the
         // live objects take when that is more.
@@ -61,7 +56,7 @@ namespace opl {
             free_block* next;
         };
 
-        // Dead objects of one type, linked through gc_next.
+        // Dead fixeds, linked through gc_next.
         struct spares {
             object* head = nullptr;
             size_t count = 0;
@@ -70,8 +65,6 @@ namespace opl {
         free_block* blocks[gc::MAX_BLOCK / gc::BLOCK_STEP] = {};
         size_t pooled = 0;                  // bytes in blocks
         size_t pool_limit = MIN_POOL;
-        integer* small[SMALL_MAX - SMALL_MIN + 1] = {};
-        spares integers;
         spares fixeds;
         object* head = nullptr;             // newest object first
         size_t count = 0;                   // objects in the list
@@ -90,15 +83,10 @@ namespace opl {
             destroy(o);
             o = next;
         }
-        for (integer* i : impl->small) {
-            delete i;
-        }
-        for (object* first : { impl->integers.head, impl->fixeds.head }) {
-            for (o = first; o;) {
-                object* next = o->gc_next;
-                destroy(o);
-                o = next;
-            }
+        for (object* first = impl->fixeds.head; first;) {
+            object* next = first->gc_next;
+            destroy(first);
+            first = next;
         }
         for (size_t i = 0; i < std::size(impl->blocks); ++i) {
             for (_gc::free_block* b = impl->blocks[i]; b;) {
@@ -160,25 +148,6 @@ namespace opl {
         impl->count++;
         due = due || impl->count >= impl->threshold;
     }
-    integer* gc::make_integer(int64_t value) {
-        if (value >= _gc::SMALL_MIN && value <= _gc::SMALL_MAX) {
-            integer*& shared = impl->small[value - _gc::SMALL_MIN];
-            if (!shared) {
-                shared = new integer(value);
-                shared->gc_marked = true;
-            }
-            return shared;
-        }
-        if (!impl->integers.head) {
-            return make<integer>(value);
-        }
-        integer* i = static_cast<integer*>(impl->integers.head);
-        impl->integers.head = i->gc_next;
-        impl->integers.count--;
-        i->val = value;
-        link(i);
-        return i;
-    }
     fixed* gc::make_fixed(double value) {
         if (!impl->fixeds.head) {
             return make<fixed>(value);
@@ -191,7 +160,7 @@ namespace opl {
         return f;
     }
     void gc::mark(object* o) {
-        if (!o || o->gc_marked) {
+        if (!o || ops::is_small(o) || o->gc_marked) {
             return;
         }
         o->gc_marked = true;
@@ -229,8 +198,7 @@ namespace opl {
                 link = &o->gc_next;
             } else {
                 *link = o->gc_next;
-                _gc::spares* keep = o->type() == object_type::_integer ? &impl->integers
-                    : o->type() == object_type::_fixed ? &impl->fixeds : nullptr;
+                _gc::spares* keep = ops::type(o) == object_type::_fixed ? &impl->fixeds : nullptr;
                 if (keep && keep->count < _gc::MAX_SPARE) {
                     o->gc_next = keep->head;
                     keep->head = o;

@@ -97,8 +97,8 @@ namespace {
                 if (!c->get_constant(k, opl::read_u16(p + 1))) {
                     return who + "a constant is out of range at instruction " + std::to_string(i);
                 }
-                const bool text = dynamic_cast<opl::string*>(k) != nullptr;
-                const bool number = dynamic_cast<opl::integer*>(k) || dynamic_cast<opl::fixed*>(k);
+                const bool text = opl::object_cast<opl::string>(k) != nullptr;
+                const bool number = opl::ops::type(k) == opl::object_type::_integer || opl::object_cast<opl::fixed>(k);
                 if (op == opcode::_load_string ? !text : !number) {
                     return who + "a constant has the wrong type at instruction " + std::to_string(i);
                 }
@@ -106,7 +106,7 @@ namespace {
             }
             case opcode::_load_literal: {
                 opl::object* k = nullptr;
-                if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::string*>(k)) {
+                if (!c->get_constant(k, opl::read_u16(p + 1)) || !opl::object_cast<opl::string>(k)) {
                     return who + "LOAD_LITERAL without a string at instruction " + std::to_string(i);
                 }
                 break;
@@ -117,8 +117,8 @@ namespace {
             case opcode::_update_local: {
                 const bool update = op == opcode::_update_local;
                 opl::object* k = nullptr;
-                if (!c->get_constant(k, opl::read_u16(p + (update ? 4 : 2))) || !(dynamic_cast<opl::string*>(k) ||
-                    dynamic_cast<opl::integer*>(k) || dynamic_cast<opl::fixed*>(k))) {
+                if (!c->get_constant(k, opl::read_u16(p + (update ? 4 : 2))) || !(opl::object_cast<opl::string>(k) ||
+                    opl::ops::type(k) == opl::object_type::_integer || opl::object_cast<opl::fixed>(k))) {
                     return who + "a bad constant operand at instruction " + std::to_string(i);
                 }
                 if (update && opl::read_u16(p + 1) >= c->local_count()) {
@@ -165,7 +165,7 @@ namespace {
             }
             case opcode::_make_function: {
                 opl::object* k = nullptr;
-                if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::code*>(k)) {
+                if (!c->get_constant(k, opl::read_u16(p + 1)) || !opl::object_cast<opl::code>(k)) {
                     return who + "MAKE_FUNCTION without code at instruction " + std::to_string(i);
                 }
                 for (size_t n = 0; n < p[3]; ++n) {
@@ -179,7 +179,7 @@ namespace {
             }
             case opcode::_require: {
                 opl::object* k = nullptr;
-                if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::code*>(k)) {
+                if (!c->get_constant(k, opl::read_u16(p + 1)) || !opl::object_cast<opl::code>(k)) {
                     return who + "REQUIRE without code at instruction " + std::to_string(i);
                 }
                 break;
@@ -224,7 +224,7 @@ namespace {
         for (size_t k = 0; k < c->constant_count(); ++k) {
             opl::object* value = nullptr;
             c->get_constant(value, k);
-            if (opl::code* inner = dynamic_cast<opl::code*>(value)) {
+            if (opl::code* inner = opl::object_cast<opl::code>(value)) {
                 const std::string inner_problem = verify(inner);
                 if (!inner_problem.empty()) {
                     return inner_problem;
@@ -484,7 +484,7 @@ TEST_F(oplCompilerTest, string_literals_are_decoded) {
     ASSERT_NE(c, nullptr);
     opl::object* k = nullptr;
     ASSERT_TRUE(c->get_constant(k, 0));
-    const opl::string* text = dynamic_cast<const opl::string*>(k);
+    const opl::string* text = opl::object_cast<opl::string>(k);
     ASSERT_NE(text, nullptr);
     EXPECT_EQ(std::string(text->data(), text->size()), "\xff~");
 }
@@ -695,7 +695,7 @@ TEST_F(oplCompilerTest, the_code_of_a_function_is_a_constant_of_the_code_that_de
     ASSERT_EQ(c->constant_count(), 2u);
     opl::object* k = nullptr;
     ASSERT_TRUE(c->get_constant(k, 1));
-    opl::code* g = dynamic_cast<opl::code*>(k);
+    opl::code* g = opl::object_cast<opl::code>(k);
     ASSERT_NE(g, nullptr);
     EXPECT_STREQ(g->name(), "g");
     EXPECT_EQ(g->parameter_count(), 0u);

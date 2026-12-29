@@ -96,11 +96,10 @@ namespace opl {
         }
         // The position that key names. It must be an integer below limit.
         size_t check_index(const object* key, size_t limit) {
-            auto i = object_cast<integer>(key);
-            if (!i) {
-                tools::fail("list index must be an integer, not '%s'", key->type_name());
+            int64_t v = 0;
+            if (!ops::to_integer(key, v)) {
+                tools::fail("list index must be an integer, not '%s'", ops::type_name(key));
             }
-            const int64_t v = i->value();
             if (v < 0 || static_cast<uint64_t>(v) >= limit) {
                 tools::fail("list index out of range: %lld", static_cast<long long>(v));
             }
@@ -151,7 +150,7 @@ namespace opl {
         }
         tools::depth_guard guard("comparing a list");
         for (size_t i = 0; i < impl->size() && i < other->impl->size(); ++i) {
-            if (!(*impl)[i]->equals((*other->impl)[i])) {
+            if (!ops::equals((*impl)[i], (*other->impl)[i])) {
                 return false;
             }
         }
@@ -218,7 +217,7 @@ namespace opl {
         case builtin_method::_has: {
             check_arguments(name, argc, 1);
             for (const object* item : *impl) {
-                if (item->equals(args[0])) {
+                if (ops::equals(item, args[0])) {
                     return boolean::get(true);
                 }
             }

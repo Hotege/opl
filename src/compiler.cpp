@@ -743,9 +743,10 @@ namespace opl {
                 }
             }
             static bool same_value(const object* a, const object* b) {
-                if (const integer* i = object_cast<integer>(a)) {
-                    const integer* j = object_cast<integer>(b);
-                    return j && i->value() == j->value();
+                int64_t i = 0;
+                if (ops::to_integer(a, i)) {
+                    int64_t j = 0;
+                    return ops::to_integer(b, j) && i == j;
                 }
                 if (const fixed* f = object_cast<fixed>(a)) {
                     const fixed* g = object_cast<fixed>(b);
@@ -849,7 +850,7 @@ namespace opl {
                 const std::string key = "i" + std::to_string(v);
                 const auto it = fr->constants.find(key);
                 return it != fr->constants.end() ? it->second
-                    : add_constant(m.heap().make<integer>(v), pos, &key);
+                    : add_constant(m.heap().make_integer(v), pos, &key);
             }
             size_t fixed_constant(double v, size_t pos) {
                 uint64_t bits = 0;
@@ -1175,7 +1176,7 @@ namespace opl {
                 for (;;) {
                     if (const object* value = evaluate(id).value) {
                         check_skipped(id);
-                        if (value->truthy() == when) {
+                        if (ops::truthy(value) == when) {
                             jumps.push_back(emit_jump(opcode::_jump, s.pos_of(id)));
                         }
                         return;
@@ -1260,7 +1261,7 @@ namespace opl {
                 for (; i + 1 < count; i += 2) {
                     const size_t condition = s.child_of(id, i);
                     const object* value = evaluate(condition).value;
-                    if (value && !value->truthy()) {
+                    if (value && !ops::truthy(value)) {
                         check_skipped(condition);
                         gen_dead_block(s.child_of(id, i + 1));
                         continue;
@@ -1311,7 +1312,7 @@ namespace opl {
                 }
                 fr->loops.push_back({ top, {} });
                 const facts at_exit = known;
-                if (value && !value->truthy()) {
+                if (value && !ops::truthy(value)) {
                     gen_dead_block(s.child_of(id, 1));
                 } else {
                     gen_block(s.child_of(id, 1));
@@ -1463,8 +1464,8 @@ namespace opl {
                         const tt op = s.token_at(s.node_of(node).token).type;
                         const constant right = evaluate(s.child_of(node, 1));
                         // false && x and true || x never look at x.
-                        const bool decided = (op == tt::_and && !left.value->truthy()) ||
-                            (op == tt::_or && left.value->truthy());
+                        const bool decided = (op == tt::_and && !ops::truthy(left.value)) ||
+                            (op == tt::_or && ops::truthy(left.value));
                         if (right.value) {
                             result = { apply_binary(op, left.value, right.value),
                                 std::max(left.depth, right.depth) };
@@ -1573,7 +1574,7 @@ namespace opl {
                 if (partial.count(target) != 0) {
                     partial.insert(id);
                 }
-                return { m.heap().make<integer>(static_cast<int64_t>(text->size())), depth };
+                return { m.heap().make_integer(static_cast<int64_t>(text->size())), depth };
             }
             // An expression that is constant although not all of it is, such as
             // false && f(), still has its other parts compiled: nothing is
@@ -1623,15 +1624,15 @@ namespace opl {
                 }
                 object* result = nullptr;
                 if (op == tt::_s_and) {
-                    result = boolean::get(left.value->truthy() && right.value->truthy());
+                    result = boolean::get(ops::truthy(left.value) && ops::truthy(right.value));
                 } else if (op == tt::_s_or) {
-                    result = boolean::get(left.value->truthy() || right.value->truthy());
+                    result = boolean::get(ops::truthy(left.value) || ops::truthy(right.value));
                 } else {
                     binary_op bop = binary_op::_add;
                     to_binary_op(op, bop);
                     try {
                         // left is not a string, so this makes a new object.
-                        result = left.value->assign_op(m, bop, right.value);
+                        result = ops::assign_op(m, left.value, bop, right.value);
                     } catch (const runtime_error&) {
                         // Left for the run.
                     }
@@ -1646,7 +1647,7 @@ namespace opl {
                     if (v.is_fixed) {
                         return m.heap().make_fixed(v.fixed);
                     }
-                    return m.heap().make<integer>(v.integer);
+                    return m.heap().make_integer(v.integer);
                 }
                 case tt::_string: {
                     const std::string bytes = decode_string(s.lex, t);
@@ -1659,10 +1660,10 @@ namespace opl {
             }
             object* apply_unary(tt op, object* operand) {
                 if (op == tt::_not) {
-                    return boolean::get(!operand->truthy());
+                    return boolean::get(!ops::truthy(operand));
                 }
                 try {
-                    return operand->unary(m, op == tt::_sub ? unary_op::_neg : unary_op::_b_not);
+                    return ops::unary(m, op == tt::_sub ? unary_op::_neg : unary_op::_b_not, operand);
                 } catch (const runtime_error&) {
                     return nullptr;     // left for the run
                 }
@@ -1672,21 +1673,21 @@ namespace opl {
                 compare_op cop = compare_op::_lt;
                 try {
                     if (op == tt::_and) {
-                        return boolean::get(left->truthy() && right->truthy());
+                        return boolean::get(ops::truthy(left) && ops::truthy(right));
                     } else if (op == tt::_or) {
-                        return boolean::get(left->truthy() || right->truthy());
+                        return boolean::get(ops::truthy(left) || ops::truthy(right));
                     } else if (op == tt::_eq) {
-                        return boolean::get(left->equals(right));
+                        return boolean::get(ops::equals(left, right));
                     } else if (op == tt::_ne) {
-                        return boolean::get(!left->equals(right));
+                        return boolean::get(!ops::equals(left, right));
                     } else if (to_compare_op(op, cop)) {
-                        return boolean::get(left->compare(cop, right));
+                        return boolean::get(ops::compare(left, cop, right));
                     } else if (to_binary_op(op, bop)) {
                         // assign_op, so that a string grows in place and a long
                         // chain of + does not copy it for every part. A string
                         // operand is never a known variable, so nothing else
                         // uses left once this has given a value.
-                        return left->assign_op(m, bop, right);
+                        return ops::assign_op(m, left, bop, right);
                     }
                 } catch (const runtime_error&) {
                     // Left for the run.
@@ -1704,8 +1705,9 @@ namespace opl {
             }
             // Writes the instruction that pushes a value that evaluate() gave.
             void gen_value(const object* value, size_t pos) {
-                if (const integer* i = object_cast<integer>(value)) {
-                    emit_u16(opcode::_load_const, integer_constant(i->value(), pos), pos);
+                int64_t i = 0;
+                if (ops::to_integer(value, i)) {
+                    emit_u16(opcode::_load_const, integer_constant(i, pos), pos);
                 } else if (const fixed* f = object_cast<fixed>(value)) {
                     emit_u16(opcode::_load_const, fixed_constant(f->value(), pos), pos);
                 } else if (const string* text = object_cast<string>(value)) {
@@ -1773,15 +1775,16 @@ namespace opl {
                     return false;
                 }
                 const size_t pos = s.pos_of(id);
-                const integer* i = object_cast<integer>(value);
+                int64_t i = 0;
+                const bool whole = ops::to_integer(value, i);
                 const fixed* f = object_cast<fixed>(value);
                 const string* text = object_cast<string>(value);
-                if (!i && !f && !text) {
+                if (!whole && !f && !text) {
                     return false;
                 }
                 check_skipped(id);
-                if (i) {
-                    index = integer_constant(i->value(), pos);
+                if (whole) {
+                    index = integer_constant(i, pos);
                 } else if (f) {
                     index = fixed_constant(f->value(), pos);
                 } else {

@@ -37,8 +37,9 @@ namespace opl {
         if (auto f = object_cast<fixed>(rhs)) {
             return val == f->val;       // IEEE: NaN is not equal to anything
         }
-        if (auto i = object_cast<integer>(rhs)) {
-            return tools::compare_int_double(i->value(), val) == 0;
+        int64_t i = 0;
+        if (ops::to_integer(rhs, i)) {
+            return tools::compare_int_double(i, val) == 0;
         }
         return false;
     }
@@ -63,10 +64,11 @@ namespace opl {
     }
     object* fixed::binary(vm& m, binary_op op, object* rhs) {
         double b = 0.0;
+        int64_t i = 0;
         if (auto f = object_cast<fixed>(rhs)) {
             b = f->val;
-        } else if (auto i = object_cast<integer>(rhs)) {
-            b = static_cast<double>(i->value());
+        } else if (ops::to_integer(rhs, i)) {
+            b = static_cast<double>(i);
         } else {
             return object::binary(m, op, rhs);
         }
@@ -90,9 +92,10 @@ namespace opl {
                 ? tools::UNORDERED
                 : (val < f->val ? -1 : (val > f->val ? 1 : 0)));
         }
-        if (auto i = object_cast<integer>(rhs)) {
+        int64_t i = 0;
+        if (ops::to_integer(rhs, i)) {
             // Exact, and the sign flips because the operands are swapped.
-            int c = tools::compare_int_double(i->value(), val);
+            int c = tools::compare_int_double(i, val);
             return tools::satisfies(op, c == tools::UNORDERED ? c : -c);
         }
         return object::compare(op, rhs);
