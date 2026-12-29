@@ -44,7 +44,8 @@ namespace opl {
             };
             switch (static_cast<opcode>(ins[0])) {
             case opcode::_load_const:
-            case opcode::_load_string: {
+            case opcode::_load_string:
+            case opcode::_load_literal: {
                 object* value = nullptr;
                 if (!c->get_constant(value, read_u16(ins + 1))) {
                     return "?";
@@ -79,6 +80,22 @@ namespace opl {
                 return tools::symbol(static_cast<binary_op>(ins[1]));
             case opcode::_compare:
                 return tools::symbol(static_cast<compare_op>(ins[1]));
+            case opcode::_binary_const:
+            case opcode::_assign_const:
+            case opcode::_compare_const: {
+                object* value = nullptr;
+                c->get_constant(value, read_u16(ins + 2));
+                const char* symbol = static_cast<opcode>(ins[0]) == opcode::_compare_const
+                    ? tools::symbol(static_cast<compare_op>(ins[1]))
+                    : tools::symbol(static_cast<binary_op>(ins[1]));
+                return std::string(symbol) + " " + (value ? text_of(m, value) : "?");
+            }
+            case opcode::_update_local: {
+                object* value = nullptr;
+                c->get_constant(value, read_u16(ins + 4));
+                return std::to_string(read_u16(ins + 1)) + " " + tools::symbol(static_cast<binary_op>(ins[3])) +
+                    " " + (value ? text_of(m, value) : "?");
+            }
             case opcode::_call:
             case opcode::_new:
                 return std::to_string(ins[1]);

@@ -286,6 +286,24 @@ namespace opl {
             }
         }
 
+        // Pushes the result of a comparison, or jumps at once when the next
+        // instruction is JUMP_IF_FALSE, so that no boolean goes through the
+        // stack. Code ends with RETURN, so there is always a next instruction.
+        // The result goes into the slot on the top of the stack.
+        void test(bool result, const uint8_t*& ip, const frame* f) {
+            if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
+                sp--;
+                ip = result ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
+            } else {
+                stack[sp - 1] = boolean::get(result);
+            }
+        }
+        static bool compare_values(compare_op op, const object* lhs, const object* rhs) {
+            const integer* a = object_cast<integer>(lhs);
+            const integer* b = object_cast<integer>(rhs);
+            return a && b ? compare_integers(op, a->value(), b->value()) : lhs->compare(op, rhs);
+        }
+
         // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
         // The frames of that call are all gone then, and so are its stack slots.
         object* execute(size_t stop_depth) {
@@ -422,31 +440,59 @@ namespace opl {
                     }
                     case opcode::_eq: {
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = boolean::get(stack[sp - 1]->equals(rhs));
+                        test(stack[sp - 1]->equals(rhs), ip, f);
                         break;
                     }
                     case opcode::_ne: {
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = boolean::get(!stack[sp - 1]->equals(rhs));
+                        test(!stack[sp - 1]->equals(rhs), ip, f);
                         break;
                     }
                     case opcode::_compare: {
                         const compare_op op = static_cast<compare_op>(*ip++);
                         object* rhs = stack[--sp];
-                        const integer* a = object_cast<integer>(stack[sp - 1]);
-                        const integer* b = object_cast<integer>(rhs);
-                        const bool r = a && b
-                            ? compare_integers(op, a->value(), b->value())
-                            : stack[sp - 1]->compare(op, rhs);
-                        // A test is a comparison and a jump: do both at once, so
-                        // that no boolean goes through the stack. Code ends with
-                        // RETURN, so there is always a next instruction.
-                        if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
-                            sp--;
-                            ip = r ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
-                        } else {
-                            stack[sp - 1] = boolean::get(r);
+                        test(compare_values(op, stack[sp - 1], rhs), ip, f);
+                        break;
+                    }
+
+                    // ---- Constant operands ----
+                    case opcode::_load_literal:
+                        stack[sp++] = f->body->constant_at(read_u16(ip));
+                        ip += 2;
+                        break;
+                    case opcode::_binary_const: {
+                        const binary_op op = static_cast<binary_op>(*ip);
+                        object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->binary(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_assign_const: {
+                        const binary_op op = static_cast<binary_op>(*ip);
+                        object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->assign_op(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_compare_const: {
+                        const compare_op op = static_cast<compare_op>(*ip);
+                        const object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        test(compare_values(op, stack[sp - 1], rhs), ip, f);
+                        break;
+                    }
+                    case opcode::_update_local: {
+                        object*& slot = stack[f->base + read_u16(ip)];
+                        const binary_op op = static_cast<binary_op>(ip[2]);
+                        object* rhs = f->body->constant_at(read_u16(ip + 3));
+                        ip += 5;
+                        if (!slot) {
+                            tools::fail("internal error: a local variable was read before it was assigned");
                         }
+                        object* result = integer_result(op, slot, rhs);
+                        slot = result ? result : slot->assign_op(m, op, rhs);
                         break;
                     }
 

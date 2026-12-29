@@ -102,6 +102,19 @@ namespace opl {
 
         _jump_if_true,      // u32 target         x ->             jumps when x is truthy
 
+        // ---- Constant operands ----
+        // They save the copy or the instruction that a constant would need.
+        // k is an integer, fixed or string constant, used as it is: nothing
+        // may keep or change it.
+        _load_literal,      // u16 index          -> string    the string constant itself. The compiler
+                            //                                 writes it only where the next user of
+                            //                                 the value just reads it.
+        _binary_const,      // u8 binary_op, u16 k    a -> a op k
+        _assign_const,      // u8 binary_op, u16 k    a -> a.assign_op(op, k)
+        _compare_const,     // u8 compare_op, u16 k   a -> boolean
+        _update_local,      // u16 slot, u8 binary_op, u16 k    (nothing)
+                            //                                 slot = slot.assign_op(op, k)
+
         _count,             // number of opcodes, not an instruction
     };
 

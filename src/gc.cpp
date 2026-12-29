@@ -15,7 +15,26 @@
 #include <opl/object/integer.h>
 
 #include <algorithm>
+#include <iterator>
 #include <vector>
+
+// With AddressSanitizer a block in the pool is poisoned, so that using an
+// object after it was freed is still reported.
+#if defined(__SANITIZE_ADDRESS__)
+#define OPL_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define OPL_ASAN 1
+#endif
+#endif
+#ifdef OPL_ASAN
+#include <sanitizer/asan_interface.h>
+#define OPL_POISON(p, n) ASAN_POISON_MEMORY_REGION(p, n)
+#define OPL_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION(p, n)
+#else
+#define OPL_POISON(p, n) ((void)(p), (void)(n))
+#define OPL_UNPOISON(p, n) ((void)(p), (void)(n))
+#endif
 
 namespace opl {
     // Internal state of the collector (the pimpl implementation class).
@@ -33,6 +52,14 @@ namespace opl {
         // At most this many dead integers, and as many fixeds, are kept to be
         // used again.
         static constexpr size_t MAX_SPARE = 65536;
+        // Free blocks are kept up to this many bytes, or up to as many as the
+        // live objects take when that is more.
+        static constexpr size_t MIN_POOL = 8 * 1024 * 1024;
+
+        // A free block of the pool, linked to the next one of its size.
+        struct free_block {
+            free_block* next;
+        };
 
         // Dead objects of one type, linked through gc_next.
         struct spares {
@@ -40,6 +67,9 @@ namespace opl {
             size_t count = 0;
         };
 
+        free_block* blocks[gc::MAX_BLOCK / gc::BLOCK_STEP] = {};
+        size_t pooled = 0;                  // bytes in blocks
+        size_t pool_limit = MIN_POOL;
         integer* small[SMALL_MAX - SMALL_MIN + 1] = {};
         spares integers;
         spares fixeds;
@@ -57,7 +87,7 @@ namespace opl {
         object* o = impl->head;
         while (o) {
             object* next = o->gc_next;
-            delete o;
+            destroy(o);
             o = next;
         }
         for (integer* i : impl->small) {
@@ -66,11 +96,63 @@ namespace opl {
         for (object* first : { impl->integers.head, impl->fixeds.head }) {
             for (o = first; o;) {
                 object* next = o->gc_next;
-                delete o;
+                destroy(o);
                 o = next;
             }
         }
+        for (size_t i = 0; i < std::size(impl->blocks); ++i) {
+            for (_gc::free_block* b = impl->blocks[i]; b;) {
+                OPL_UNPOISON(b, (i + 1) * BLOCK_STEP);
+                _gc::free_block* next = b->next;
+                ::operator delete(b);
+                b = next;
+            }
+        }
         delete impl;
+    }
+    void* gc::take_block(size_t size) {
+        _gc::free_block*& first = impl->blocks[size / BLOCK_STEP - 1];
+        if (!first) {
+            return ::operator new(size);
+        }
+        _gc::free_block* b = first;
+        OPL_UNPOISON(b, size);
+        first = b->next;
+        impl->pooled -= size;
+        return b;
+    }
+    void gc::give_block(void* memory, size_t size) noexcept {
+        if (impl->pooled + size > impl->pool_limit) {
+            ::operator delete(memory);
+            return;
+        }
+        _gc::free_block*& first = impl->blocks[size / BLOCK_STEP - 1];
+        first = ::new (memory) _gc::free_block{ first };
+        impl->pooled += size;
+        OPL_POISON(memory, size);
+    }
+    // Frees blocks until the pool is within its limit again.
+    void gc::trim_pool() noexcept {
+        for (size_t i = std::size(impl->blocks); i-- > 0 && impl->pooled > impl->pool_limit;) {
+            const size_t size = (i + 1) * BLOCK_STEP;
+            while (impl->blocks[i] && impl->pooled > impl->pool_limit) {
+                _gc::free_block* b = impl->blocks[i];
+                OPL_UNPOISON(b, size);
+                impl->blocks[i] = b->next;
+                impl->pooled -= size;
+                ::operator delete(b);
+            }
+        }
+    }
+    void gc::destroy(object* o) noexcept {
+        const size_t size = o->gc_block;
+        if (size == 0) {
+            delete o;
+            return;
+        }
+        void* memory = dynamic_cast<void*>(o);     // where the block starts
+        o->~object();
+        give_block(memory, size);
     }
     void gc::link(object* o) {
         o->gc_next = impl->head;
@@ -126,11 +208,15 @@ namespace opl {
         for (size_t i = 0; i < root_count; ++i) {
             mark(roots[i]);
         }
+        size_t live_blocks = 0;
         while (!impl->gray.empty()) {
             object* o = impl->gray.back();
             impl->gray.pop_back();
+            live_blocks += o->gc_block;
             o->trace(*this);
         }
+        impl->pool_limit = std::max(_gc::MIN_POOL, live_blocks);
+        trim_pool();
         // Sweep. link points at the pointer that refers to o, so o can be
         // unlinked without a separate previous pointer.
         object** link = &impl->head;
@@ -150,7 +236,7 @@ namespace opl {
                     keep->head = o;
                     keep->count++;
                 } else {
-                    delete o;
+                    destroy(o);
                 }
                 impl->count--;
             }
