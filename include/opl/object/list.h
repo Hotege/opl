@@ -68,7 +68,7 @@ namespace opl {
         object* call_builtin(vm& m, builtin_method method, const char* name, object** args, size_t argc);
         class _list* impl;      // pimpl: the actual state is defined in list.cpp
         // The state lives here, so that it needs no allocation of its own.
-        static constexpr size_t ROOM = 40;
+        static constexpr size_t ROOM = 56;
         alignas(void*) unsigned char room[ROOM];
     };
 }
