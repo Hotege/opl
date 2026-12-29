@@ -45,6 +45,12 @@
 #include <unordered_set>
 #include <vector>
 
+#ifdef _MSC_VER
+#define OPL_FORCE_INLINE __forceinline
+#else
+#define OPL_FORCE_INLINE inline __attribute__((always_inline))
+#endif
+
 namespace opl {
     namespace {
         // print(a, b, ...): the text of each argument, separated by a space, and a new line.
@@ -230,7 +236,9 @@ namespace opl {
         // everything else, which the objects themselves handle.
         // Only integers that are held in their pointers are handled here, which
         // is nearly all of them.
-        object* integer_result(binary_op op, const object* lhs, const object* rhs) {
+        // Inlined into the loop by force: it is run for nearly every operator,
+        // and compilers leave a function of this size out of line.
+        OPL_FORCE_INLINE object* integer_result(binary_op op, const object* lhs, const object* rhs) {
             if (!ops::both_small(lhs, rhs)) {
                 return nullptr;
             }

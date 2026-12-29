@@ -41,12 +41,21 @@ namespace opl {
 
     // The lambdas are inside members of ops, so they may use what ops may.
     size_t ops::hash(const object* o) {
-        return with_object(o, [](object* a) { return a->hash(); });
+        if (is_small(o)) {
+            return std::hash<int64_t>{}(small_value(o));
+        }
+        return o->hash();
     }
     bool ops::equals(const object* lhs, const object* rhs) {
+        if (both_small(lhs, rhs)) {
+            return lhs == rhs;
+        }
         return with_object(lhs, [&](object* a) { return a->equals(rhs); });
     }
     bool ops::eql(const object* lhs, const object* rhs) {
+        if (both_small(lhs, rhs)) {
+            return lhs == rhs;
+        }
         return with_object(lhs, [&](object* a) { return a->eql(rhs); });
     }
     bool ops::compare(const object* lhs, compare_op op, const object* rhs) {

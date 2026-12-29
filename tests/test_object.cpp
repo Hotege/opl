@@ -1399,3 +1399,16 @@ TEST_F(oplObjectTest, a_small_integer_in_an_object_equals_one_in_a_pointer) {
     EXPECT_TRUE(opl::ops::equals(I(5), boxed));
     EXPECT_EQ(int_of(opl::ops::binary(vm, I(1), bop::_add, boxed)), 6);
 }
+
+TEST_F(oplObjectTest, hash_and_equality_of_small_integers_agree_with_boxed_ones) {
+    for (const int64_t v : { int64_t(0), int64_t(-1), int64_t(5), int64_t(1) << 40 }) {
+        opl::object* boxed = vm.heap().make<opl::integer>(v);
+        EXPECT_EQ(opl::ops::hash(I(v)), opl::ops::hash(boxed)) << v;
+        EXPECT_TRUE(opl::ops::eql(I(v), I(v)));
+        EXPECT_TRUE(opl::ops::equals(I(v), I(v)));
+        EXPECT_FALSE(opl::ops::eql(I(v), I(v + 1)));
+        EXPECT_FALSE(opl::ops::equals(I(v), I(v + 1)));
+        EXPECT_FALSE(opl::ops::eql(I(v), F(static_cast<double>(v))));
+        EXPECT_TRUE(opl::ops::equals(I(v), F(static_cast<double>(v))));
+    }
+}
