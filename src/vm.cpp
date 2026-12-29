@@ -205,6 +205,14 @@ namespace opl {
             return slot;
         }
 
+        // Fails unless the code of frame f may use this member. Nearly all
+        // members that are used are public, and then there is nothing to do.
+        static void check_member(const class_object::member& mem, const frame* f, size_t name) {
+            if (mem.access != member_access::_public) {
+                class_object::check_access(mem, f->body->get_name(name), f->fn ? f->fn->owner() : nullptr);
+            }
+        }
+
         // The member of cls that a name of body means, or nullptr.
         static const class_object::member* member_of(code* body, size_t name, const class_object* cls) {
             const void* hit = body->cached_member(name, cls->serial);
@@ -237,6 +245,34 @@ namespace opl {
             case binary_op::_b_and: result = x & y; break;
             case binary_op::_b_or:  result = x | y; break;
             case binary_op::_b_xor: result = x ^ y; break;
+            // A zero or -1 divisor and a bad shift count are left to
+            // integer::binary, which has the rules and the errors for them.
+            case binary_op::_i_div:
+            case binary_op::_mod: {
+                const int64_t p = a->value();
+                const int64_t q = b->value();
+                if (q == 0 || q == -1) {
+                    return nullptr;
+                }
+                // Rounds down, so the remainder has the sign of the divisor.
+                const int64_t rest = p % q;
+                const bool down = rest != 0 && ((rest < 0) != (q < 0));
+                const int64_t value = (op == binary_op::_mod) ? (down ? rest + q : rest) : p / q - (down ? 1 : 0);
+                return heap.make_integer(value);
+            }
+            case binary_op::_l_shift:
+                if (y > 63) {
+                    return nullptr;
+                }
+                result = x << y;
+                break;
+            case binary_op::_r_shift: {
+                if (y > 63) {
+                    return nullptr;
+                }
+                const int64_t p = a->value();
+                return heap.make_integer(p < 0 ? ~(~p >> y) : p >> y);
+            }
             default:                return nullptr;
             }
             return heap.make_integer(static_cast<int64_t>(result));
@@ -248,6 +284,24 @@ namespace opl {
             case compare_op::_gt: return a > b;
             default:              return a >= b;
             }
+        }
+
+        // Pushes the result of a comparison, or jumps at once when the next
+        // instruction is JUMP_IF_FALSE, so that no boolean goes through the
+        // stack. Code ends with RETURN, so there is always a next instruction.
+        // The result goes into the slot on the top of the stack.
+        void test(bool result, const uint8_t*& ip, const frame* f) {
+            if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
+                sp--;
+                ip = result ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
+            } else {
+                stack[sp - 1] = boolean::get(result);
+            }
+        }
+        static bool compare_values(compare_op op, const object* lhs, const object* rhs) {
+            const integer* a = object_cast<integer>(lhs);
+            const integer* b = object_cast<integer>(rhs);
+            return a && b ? compare_integers(op, a->value(), b->value()) : lhs->compare(op, rhs);
         }
 
         // Runs until the frame at depth stop_depth + 1 returns, and gives its result.
@@ -386,31 +440,59 @@ namespace opl {
                     }
                     case opcode::_eq: {
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = boolean::get(stack[sp - 1]->equals(rhs));
+                        test(stack[sp - 1]->equals(rhs), ip, f);
                         break;
                     }
                     case opcode::_ne: {
                         object* rhs = stack[--sp];
-                        stack[sp - 1] = boolean::get(!stack[sp - 1]->equals(rhs));
+                        test(!stack[sp - 1]->equals(rhs), ip, f);
                         break;
                     }
                     case opcode::_compare: {
                         const compare_op op = static_cast<compare_op>(*ip++);
                         object* rhs = stack[--sp];
-                        const integer* a = object_cast<integer>(stack[sp - 1]);
-                        const integer* b = object_cast<integer>(rhs);
-                        const bool r = a && b
-                            ? compare_integers(op, a->value(), b->value())
-                            : stack[sp - 1]->compare(op, rhs);
-                        // A test is a comparison and a jump: do both at once, so
-                        // that no boolean goes through the stack. Code ends with
-                        // RETURN, so there is always a next instruction.
-                        if (static_cast<opcode>(*ip) == opcode::_jump_if_false) {
-                            sp--;
-                            ip = r ? ip + 5 : f->body->bytes() + read_u32(ip + 1);
-                        } else {
-                            stack[sp - 1] = boolean::get(r);
+                        test(compare_values(op, stack[sp - 1], rhs), ip, f);
+                        break;
+                    }
+
+                    // ---- Constant operands ----
+                    case opcode::_load_literal:
+                        stack[sp++] = f->body->constant_at(read_u16(ip));
+                        ip += 2;
+                        break;
+                    case opcode::_binary_const: {
+                        const binary_op op = static_cast<binary_op>(*ip);
+                        object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->binary(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_assign_const: {
+                        const binary_op op = static_cast<binary_op>(*ip);
+                        object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        object* result = integer_result(op, stack[sp - 1], rhs);
+                        stack[sp - 1] = result ? result : stack[sp - 1]->assign_op(m, op, rhs);
+                        break;
+                    }
+                    case opcode::_compare_const: {
+                        const compare_op op = static_cast<compare_op>(*ip);
+                        const object* rhs = f->body->constant_at(read_u16(ip + 1));
+                        ip += 3;
+                        test(compare_values(op, stack[sp - 1], rhs), ip, f);
+                        break;
+                    }
+                    case opcode::_update_local: {
+                        object*& slot = stack[f->base + read_u16(ip)];
+                        const binary_op op = static_cast<binary_op>(ip[2]);
+                        object* rhs = f->body->constant_at(read_u16(ip + 3));
+                        ip += 5;
+                        if (!slot) {
+                            tools::fail("internal error: a local variable was read before it was assigned");
                         }
+                        object* result = integer_result(op, slot, rhs);
+                        slot = result ? result : slot->assign_op(m, op, rhs);
                         break;
                     }
 
@@ -457,7 +539,7 @@ namespace opl {
                         if (instance* o = object_cast<instance>(stack[sp - 1])) {
                             const class_object::member* mem = member_of(f->body, index, o->klass);
                             if (mem && mem->kind == member_kind::_field) {
-                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 stack[sp - 1] = o->slots[mem->index];
                                 break;
                             }
@@ -473,7 +555,7 @@ namespace opl {
                         if (instance* o = object_cast<instance>(target)) {
                             const class_object::member* mem = member_of(f->body, index, o->klass);
                             if (mem && mem->kind == member_kind::_field) {
-                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 o->slots[mem->index] = value;
                                 break;
                             }
@@ -513,7 +595,6 @@ namespace opl {
                     }
                     case opcode::_call_method: {
                         const size_t index = read_u16(ip);
-                        const char* name = f->body->get_name(index);
                         const size_t argc = ip[2];
                         ip += 3;
                         object* receiver = stack[sp - argc - 1];
@@ -522,30 +603,32 @@ namespace opl {
                         function* fn = nullptr;
                         switch (receiver->type()) {
                         case object_type::_list:
-                            result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_string:
-                            result = static_cast<string*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<string*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_dict:
-                            result = static_cast<dict*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<dict*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_instance: {
                             const class_object* cls = static_cast<instance*>(receiver)->klass;
                             const class_object::member* mem = member_of(f->body, index, cls);
                             if (mem && (mem->kind == member_kind::_method || mem->kind == member_kind::_static_method)) {
-                                class_object::check_access(*mem, name, f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 fn = mem->fn;
                                 break;
                             }
                         }
                         [[fallthrough]];        // for the error
-                        default:
+                        default: {
+                            const char* name = f->body->get_name(index);
                             fn = receiver->find_method(m, name);
                             if (!fn) {
                                 result = receiver->call_method(m, name, args, argc);
                             }
                             break;
+                        }
                         }
                         if (fn) {
                             // A method written in opl: a frame, with the receiver as its callee.

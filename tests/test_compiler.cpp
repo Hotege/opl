@@ -104,6 +104,28 @@ namespace {
                 }
                 break;
             }
+            case opcode::_load_literal: {
+                opl::object* k = nullptr;
+                if (!c->get_constant(k, opl::read_u16(p + 1)) || !dynamic_cast<opl::string*>(k)) {
+                    return who + "LOAD_LITERAL without a string at instruction " + std::to_string(i);
+                }
+                break;
+            }
+            case opcode::_binary_const:
+            case opcode::_assign_const:
+            case opcode::_compare_const:
+            case opcode::_update_local: {
+                const bool update = op == opcode::_update_local;
+                opl::object* k = nullptr;
+                if (!c->get_constant(k, opl::read_u16(p + (update ? 4 : 2))) || !(dynamic_cast<opl::string*>(k) ||
+                    dynamic_cast<opl::integer*>(k) || dynamic_cast<opl::fixed*>(k))) {
+                    return who + "a bad constant operand at instruction " + std::to_string(i);
+                }
+                if (update && opl::read_u16(p + 1) >= c->local_count()) {
+                    return who + "a slot is out of range at instruction " + std::to_string(i);
+                }
+                break;
+            }
             case opcode::_load_local:
             case opcode::_store_local:
             case opcode::_new_cell:
@@ -477,35 +499,26 @@ TEST_F(oplCompilerTest, a_bad_escape_is_an_error_at_the_backslash) {
 TEST_F(oplCompilerTest, every_binary_operator_has_its_instruction) {
     EXPECT_EQ(main_of("a = print\nb = a + 1\nb = a - 1\nb = a * 1\nb = a / 1\nb = a // 1\nb = a % 1\nb = a ** 1\n"
         "b = a & 1\nb = a | 1\nb = a ^ 1\nb = a << 1\nb = a >> 1\n"),
-        "LOAD_GLOBAL print; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY +; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY -; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY *; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY /; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY //; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY %; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY **; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY &; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY |; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY ^; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY <<; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY >>; STORE_GLOBAL b; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; BINARY_CONST + 1; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; BINARY_CONST - 1; STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST * 1; "
+        "STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST / 1; STORE_GLOBAL b; LOAD_GLOBAL a; "
+        "BINARY_CONST // 1; STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST % 1; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; BINARY_CONST ** 1; STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST & 1; "
+        "STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST | 1; STORE_GLOBAL b; LOAD_GLOBAL a; "
+        "BINARY_CONST ^ 1; STORE_GLOBAL b; LOAD_GLOBAL a; BINARY_CONST << 1; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; BINARY_CONST >> 1; STORE_GLOBAL b; LOAD_NULL; RETURN");
     EXPECT_EQ(main_of("a = print\nb = a == 1\nb = a != 1\nb = a < 1\nb = a <= 1\nb = a > 1\nb = a >= 1\n"),
-        "LOAD_GLOBAL print; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; EQ; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; NE; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; COMPARE <; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; COMPARE <=; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; COMPARE >; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; COMPARE >=; STORE_GLOBAL b; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; LOAD_CONST 1; EQ; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; LOAD_CONST 1; NE; STORE_GLOBAL b; LOAD_GLOBAL a; COMPARE_CONST < 1; "
+        "STORE_GLOBAL b; LOAD_GLOBAL a; COMPARE_CONST <= 1; STORE_GLOBAL b; LOAD_GLOBAL a; "
+        "COMPARE_CONST > 1; STORE_GLOBAL b; LOAD_GLOBAL a; COMPARE_CONST >= 1; STORE_GLOBAL b; "
+        "LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, precedence_decides_the_order_of_the_instructions) {
     EXPECT_EQ(main_of("a = print\nb = a + 2 * 3\nc = a % 3 // 2 ** 2\n"),
-        "LOAD_GLOBAL print; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 6; BINARY +; STORE_GLOBAL b; "
-        "LOAD_GLOBAL a; LOAD_CONST 3; BINARY %; LOAD_CONST 4; BINARY //; "
-        "STORE_GLOBAL c; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; BINARY_CONST + 6; STORE_GLOBAL b; "
+        "LOAD_GLOBAL a; BINARY_CONST % 3; BINARY_CONST // 4; STORE_GLOBAL c; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, and_or_short_circuit_and_give_a_boolean) {
@@ -530,18 +543,18 @@ TEST_F(oplCompilerTest, an_operator_on_constants_is_applied_while_compiling) {
     EXPECT_EQ(c->constant_count(), 2u);
     // The constant part of an expression is folded inside the rest of it.
     EXPECT_EQ(main_of("a = print\nb = a * (60 * 60)\n"),
-        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; LOAD_CONST 3600; BINARY *; STORE_GLOBAL b; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; BINARY_CONST * 3600; STORE_GLOBAL b; "
+        "LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, an_operation_that_would_fail_is_left_for_the_run) {
     EXPECT_EQ(main_of("a = 1 // 0\nb = 1 << 64\nc = -\"s\"\nd = \"s\" + 1\n"),
-        "LOAD_CONST 1; LOAD_CONST 0; BINARY //; STORE_GLOBAL a; "
-        "LOAD_CONST 1; LOAD_CONST 64; BINARY <<; STORE_GLOBAL b; "
-        "LOAD_STRING \"s\"; UNARY -; STORE_GLOBAL c; "
-        "LOAD_STRING \"s\"; LOAD_CONST 1; BINARY +; STORE_GLOBAL d; LOAD_NULL; RETURN");
+        "LOAD_CONST 1; BINARY_CONST // 0; STORE_GLOBAL a; LOAD_CONST 1; BINARY_CONST << 64; "
+        "STORE_GLOBAL b; LOAD_STRING \"s\"; UNARY -; STORE_GLOBAL c; LOAD_LITERAL \"s\"; "
+        "BINARY_CONST + 1; STORE_GLOBAL d; LOAD_NULL; RETURN");
     // A part that does not fail is still folded.
     EXPECT_EQ(main_of("a = (2 + 3) % (1 - 1)\n"),
-        "LOAD_CONST 5; LOAD_CONST 0; BINARY %; STORE_GLOBAL a; LOAD_NULL; RETURN");
+        "LOAD_CONST 5; BINARY_CONST % 0; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_known_variable_is_a_constant) {
@@ -560,7 +573,7 @@ TEST_F(oplCompilerTest, a_value_is_followed_through_eight_variables) {
     }
     const std::string text = main_of(source);
     // v7 is the eighth variable: what is made of it is still folded, and no more.
-    EXPECT_NE(text.find("LOAD_CONST 9; STORE_GLOBAL v8; LOAD_GLOBAL v8; LOAD_CONST 1; BINARY +; STORE_GLOBAL v9"),
+    EXPECT_NE(text.find("LOAD_CONST 9; STORE_GLOBAL v8; LOAD_GLOBAL v8; BINARY_CONST + 1; STORE_GLOBAL v9"),
         std::string::npos) << text;
 }
 
@@ -578,11 +591,9 @@ TEST_F(oplCompilerTest, only_the_latest_256_variables_are_known) {
 
 TEST_F(oplCompilerTest, a_compound_assignment_is_not_a_plain_assignment_of_a_sum) {
     EXPECT_EQ(main_of("a = print\na += 2\na **= 2\na //= 3\na <<= 1\n"),
-        "LOAD_GLOBAL print; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 2; ASSIGN_OP +; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 2; ASSIGN_OP **; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 3; ASSIGN_OP //; STORE_GLOBAL a; "
-        "LOAD_GLOBAL a; LOAD_CONST 1; ASSIGN_OP <<; STORE_GLOBAL a; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL print; STORE_GLOBAL a; LOAD_GLOBAL a; ASSIGN_CONST + 2; STORE_GLOBAL a; "
+        "LOAD_GLOBAL a; ASSIGN_CONST ** 2; STORE_GLOBAL a; LOAD_GLOBAL a; ASSIGN_CONST // 3; "
+        "STORE_GLOBAL a; LOAD_GLOBAL a; ASSIGN_CONST << 1; STORE_GLOBAL a; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, logical_compound_assignment_assigns_a_boolean) {
@@ -596,20 +607,18 @@ TEST_F(oplCompilerTest, index_and_member_targets_evaluate_the_object_and_key_onc
     EXPECT_EQ(main_of("d = {\"a\": 1, \"b\": {}}\nx = d[\"a\"]\nd[\"a\"] = 2\nd[\"a\"] += 3\nd[\"a\"] &&= 4\n"
         "y = d.size()\nz = d.has(\"a\")\n"),
         "LOAD_STRING \"a\"; LOAD_CONST 1; LOAD_STRING \"b\"; BUILD_DICT 0; BUILD_DICT 2; STORE_GLOBAL d; "
-        "LOAD_GLOBAL d; LOAD_STRING \"a\"; GET_INDEX; STORE_GLOBAL x; "
-        "LOAD_GLOBAL d; LOAD_STRING \"a\"; LOAD_CONST 2; SET_INDEX; "
-        "LOAD_GLOBAL d; LOAD_STRING \"a\"; DUP2; GET_INDEX; LOAD_CONST 3; ASSIGN_OP +; SET_INDEX; "
-        "LOAD_GLOBAL d; LOAD_STRING \"a\"; DUP2; GET_INDEX; JUMP_IF_FALSE_OR_POP ->27; LOAD_CONST 4; "
-        "TO_BOOL; SET_INDEX; "
-        "LOAD_GLOBAL d; CALL_METHOD size 0; STORE_GLOBAL y; "
-        "LOAD_GLOBAL d; LOAD_STRING \"a\"; CALL_METHOD has 1; STORE_GLOBAL z; LOAD_NULL; RETURN");
+        "LOAD_GLOBAL d; LOAD_LITERAL \"a\"; GET_INDEX; STORE_GLOBAL x; LOAD_GLOBAL d; "
+        "LOAD_LITERAL \"a\"; LOAD_CONST 2; SET_INDEX; LOAD_GLOBAL d; LOAD_LITERAL \"a\"; DUP2; "
+        "GET_INDEX; ASSIGN_CONST + 3; SET_INDEX; LOAD_GLOBAL d; LOAD_LITERAL \"a\"; DUP2; GET_INDEX; "
+        "JUMP_IF_FALSE_OR_POP ->26; LOAD_CONST 4; TO_BOOL; SET_INDEX; LOAD_GLOBAL d; CALL_METHOD size 0; "
+        "STORE_GLOBAL y; LOAD_GLOBAL d; LOAD_STRING \"a\"; CALL_METHOD has 1; STORE_GLOBAL z; LOAD_NULL; "
+        "RETURN");
     // x.name without parentheses is a member access, which fails when it runs.
     EXPECT_EQ(main_of("o = {}\no.v = 1\no.v += 2\no.v ||= 3\nu = o.v\n"),
-        "BUILD_DICT 0; STORE_GLOBAL o; "
-        "LOAD_GLOBAL o; LOAD_CONST 1; SET_ATTR v; "
-        "LOAD_GLOBAL o; DUP; GET_ATTR v; LOAD_CONST 2; ASSIGN_OP +; SET_ATTR v; "
-        "LOAD_GLOBAL o; DUP; GET_ATTR v; JUMP_IF_TRUE_OR_POP ->16; LOAD_CONST 3; TO_BOOL; SET_ATTR v; "
-        "LOAD_GLOBAL o; GET_ATTR v; STORE_GLOBAL u; LOAD_NULL; RETURN");
+        "BUILD_DICT 0; STORE_GLOBAL o; LOAD_GLOBAL o; LOAD_CONST 1; SET_ATTR v; LOAD_GLOBAL o; DUP; "
+        "GET_ATTR v; ASSIGN_CONST + 2; SET_ATTR v; LOAD_GLOBAL o; DUP; GET_ATTR v; "
+        "JUMP_IF_TRUE_OR_POP ->15; LOAD_CONST 3; TO_BOOL; SET_ATTR v; LOAD_GLOBAL o; GET_ATTR v; "
+        "STORE_GLOBAL u; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, calls_and_method_calls) {
@@ -644,23 +653,20 @@ TEST_F(oplCompilerTest, while_with_break_and_continue) {
     EXPECT_EQ(main_of("x = 0\nwhile x < 3\n    x += 1\n    if x == 2\n        continue\n    end\n"
         "    if x == 3\n        break\n    end\nend\n"),
         "LOAD_CONST 0; STORE_GLOBAL x; "
-        "LOAD_GLOBAL x; LOAD_CONST 3; COMPARE <; JUMP_IF_FALSE ->21; "          // 2..5: the condition
-        "LOAD_GLOBAL x; LOAD_CONST 1; ASSIGN_OP +; STORE_GLOBAL x; "
-        "LOAD_GLOBAL x; LOAD_CONST 2; EQ; JUMP_IF_FALSE ->15; JUMP ->2; "      // continue: to the condition
-        "LOAD_GLOBAL x; LOAD_CONST 3; EQ; JUMP_IF_FALSE ->20; JUMP ->21; "     // break: past the loop
+        "LOAD_GLOBAL x; COMPARE_CONST < 3; JUMP_IF_FALSE ->19; "               // 2..4: the condition
+        "LOAD_GLOBAL x; ASSIGN_CONST + 1; STORE_GLOBAL x; "
+        "LOAD_GLOBAL x; LOAD_CONST 2; EQ; JUMP_IF_FALSE ->13; JUMP ->2; "      // continue: to the condition
+        "LOAD_GLOBAL x; LOAD_CONST 3; EQ; JUMP_IF_FALSE ->18; JUMP ->19; "     // break: past the loop
         "JUMP ->2; LOAD_NULL; RETURN");
 }
 
 TEST_F(oplCompilerTest, break_leaves_the_innermost_loop_only) {
     EXPECT_EQ(main_of("i = 0\nwhile i < 2\n    j = 0\n    while j < 2\n        if j == 1\n            break\n"
         "        end\n        j += 1\n    end\n    i += 1\nend\n"),
-        "LOAD_CONST 0; STORE_GLOBAL i; "
-        "LOAD_GLOBAL i; LOAD_CONST 2; COMPARE <; JUMP_IF_FALSE ->27; "
-        "LOAD_CONST 0; STORE_LOCAL 0; "
-        "LOAD_LOCAL 0; LOAD_CONST 2; COMPARE <; JUMP_IF_FALSE ->22; "
-        "LOAD_LOCAL 0; LOAD_CONST 1; EQ; JUMP_IF_FALSE ->17; JUMP ->22; "
-        "LOAD_LOCAL 0; LOAD_CONST 1; ASSIGN_OP +; STORE_LOCAL 0; JUMP ->8; "
-        "LOAD_GLOBAL i; LOAD_CONST 1; ASSIGN_OP +; STORE_GLOBAL i; JUMP ->2; LOAD_NULL; RETURN");
+        "LOAD_CONST 0; STORE_GLOBAL i; LOAD_GLOBAL i; COMPARE_CONST < 2; JUMP_IF_FALSE ->21; "
+        "LOAD_CONST 0; STORE_LOCAL 0; LOAD_LOCAL 0; COMPARE_CONST < 2; JUMP_IF_FALSE ->17; LOAD_LOCAL 0; "
+        "LOAD_CONST 1; EQ; JUMP_IF_FALSE ->15; JUMP ->17; UPDATE_LOCAL 0 + 1; JUMP ->7; LOAD_GLOBAL i; "
+        "ASSIGN_CONST + 1; STORE_GLOBAL i; JUMP ->2; LOAD_NULL; RETURN");
 }
 
 // ---- Functions ----
@@ -725,7 +731,7 @@ TEST_F(oplCompilerTest, a_function_can_see_itself_in_its_own_body) {
     EXPECT_EQ(func_of(source, "outer"),
         "NEW_CELL 0; MAKE_FUNCTION fact [boxed 0]; STORE_BOXED 0; LOAD_BOXED 0; RETURN");
     EXPECT_EQ(func_of(source, "fact"),
-        "LOAD_FREE 0; LOAD_LOCAL 0; LOAD_CONST 1; BINARY -; CALL 1; RETURN");
+        "LOAD_FREE 0; LOAD_LOCAL 0; BINARY_CONST - 1; CALL 1; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_variable_of_an_outer_function_passes_through_the_functions_in_between) {
@@ -751,10 +757,9 @@ TEST_F(oplCompilerTest, a_variable_made_in_a_loop_gets_a_new_cell_in_every_round
     const std::string source = "function f()\n    i = 0\n    while i < 2\n        j = i\n"
         "        function g()\n            return j\n        end\n        i += 1\n    end\nend\n";
     EXPECT_EQ(func_of(source, "f"),
-        "LOAD_CONST 0; STORE_LOCAL 0; "
-        "LOAD_LOCAL 0; LOAD_CONST 2; COMPARE <; JUMP_IF_FALSE ->16; "
-        "NEW_CELL 1; LOAD_LOCAL 0; STORE_BOXED 1; MAKE_FUNCTION g [boxed 1]; STORE_LOCAL 2; "
-        "LOAD_LOCAL 0; LOAD_CONST 1; ASSIGN_OP +; STORE_LOCAL 0; JUMP ->2; LOAD_NULL; RETURN");
+        "LOAD_CONST 0; STORE_LOCAL 0; LOAD_LOCAL 0; COMPARE_CONST < 2; JUMP_IF_FALSE ->12; NEW_CELL 1; "
+        "LOAD_LOCAL 0; STORE_BOXED 1; MAKE_FUNCTION g [boxed 1]; STORE_LOCAL 2; UPDATE_LOCAL 0 + 1; "
+        "JUMP ->2; LOAD_NULL; RETURN");
 }
 
 // ---- Scope ----
@@ -791,7 +796,7 @@ TEST_F(oplCompilerTest, a_variable_is_visible_from_the_statement_after_its_first
         "MAKE_FUNCTION g []; STORE_LOCAL 0; LOAD_CONST 1; STORE_LOCAL 1; LOAD_LOCAL 0; RETURN");
     // The new variable is not visible in its own value.
     EXPECT_EQ(func_of("a = 1\nfunction f()\n    a = a + 1\n    return a\nend\n", "f"),
-        "LOAD_GLOBAL a; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
+        "LOAD_GLOBAL a; BINARY_CONST + 1; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, assignment_in_a_function_never_changes_an_outer_variable) {
@@ -806,7 +811,7 @@ TEST_F(oplCompilerTest, assignment_in_a_function_never_changes_an_outer_variable
 
 TEST_F(oplCompilerTest, a_parameter_is_in_the_scope_of_the_body) {
     EXPECT_EQ(func_of("function f(x)\n    x = x + 1\n    return x\nend\n", "f"),
-        "LOAD_LOCAL 0; LOAD_CONST 1; BINARY +; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
+        "LOAD_LOCAL 0; BINARY_CONST + 1; STORE_LOCAL 0; LOAD_LOCAL 0; RETURN");
 }
 
 TEST_F(oplCompilerTest, a_compound_assignment_needs_an_existing_variable) {
@@ -908,9 +913,9 @@ TEST_F(oplCompilerTest, new_and_super_calls_have_their_own_instructions) {
         "LOAD_GLOBAL A; NEW 0; LOAD_CONST 1; CALL_METHOD f 1; STORE_GLOBAL z; LOAD_NULL; RETURN");
     // The class is any expression that is a name, an attribute or a subscript, as in new m.Shape(1, 2) .
     EXPECT_EQ(main_of("d = {}\nx = new d.K(1, 2)\ny = new d[\"K\"]()\n"),
-        "BUILD_DICT 0; STORE_GLOBAL d; "
-        "LOAD_GLOBAL d; GET_ATTR K; LOAD_CONST 1; LOAD_CONST 2; NEW 2; STORE_GLOBAL x; "
-        "LOAD_GLOBAL d; LOAD_STRING \"K\"; GET_INDEX; NEW 0; STORE_GLOBAL y; LOAD_NULL; RETURN");
+        "BUILD_DICT 0; STORE_GLOBAL d; LOAD_GLOBAL d; GET_ATTR K; LOAD_CONST 1; LOAD_CONST 2; NEW 2; "
+        "STORE_GLOBAL x; LOAD_GLOBAL d; LOAD_LITERAL \"K\"; GET_INDEX; NEW 0; STORE_GLOBAL y; LOAD_NULL; "
+        "RETURN");
     const std::string source = "class A\npublic:\nfunction f()\nend\nend\nclass B extends A\npublic:\nfunction f()\nsuper.f()\nreturn super.f()\nend\nend\n";
     EXPECT_EQ(func_of(source, "B.f"),
         "LOAD_THIS; STORE_LOCAL 0; LOAD_LOCAL 0; CALL_SUPER f 0; POP; LOAD_LOCAL 0; CALL_SUPER f 0; RETURN");
@@ -1062,12 +1067,12 @@ TEST_F(oplCompilerTest, every_instruction_has_the_line_it_comes_from) {
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(main_of("a = print\n\nb = a +\n    2\nprint(\n    a,\n    b)\n"),
         "LOAD_GLOBAL print; STORE_GLOBAL a; "                                    // line 1
-        "LOAD_GLOBAL a; LOAD_CONST 2; BINARY +; STORE_GLOBAL b; "           // lines 3, 4, 3, 3
+        "LOAD_GLOBAL a; BINARY_CONST + 2; STORE_GLOBAL b; "                  // lines 3, 3, 3
         "LOAD_GLOBAL print; LOAD_GLOBAL a; LOAD_GLOBAL b; CALL 2; POP; "    // lines 5, 6, 7, 5, 5
         "LOAD_NULL; RETURN");
-    // The + is on line 3 with its left side, and so is the store, although the right side is on line 4.
+    // The + is on line 3 with its left side, and so is the store, although the constant is on line 4.
     // The call is on the line of its parenthesis, and each argument is on its own line.
-    EXPECT_EQ(lines_of(c), (std::vector<size_t>{ 1, 1, 3, 4, 3, 3, 5, 6, 7, 5, 5, 5, 5 }));
+    EXPECT_EQ(lines_of(c), (std::vector<size_t>{ 1, 1, 3, 3, 3, 5, 6, 7, 5, 5, 5, 5 }));
 }
 
 TEST_F(oplCompilerTest, lines_are_counted_for_all_kinds_of_line_ends) {

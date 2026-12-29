@@ -1342,9 +1342,34 @@ namespace opl {
                 }
                 binary_op bop = binary_op::_add;
                 to_binary_op(op, bop);
-                gen_expr(value);
+                size_t index = 0;
+                if (constant_operand(value, index)) {
+                    mark(id);
+                    emit_with_constant(opcode::_assign_const, static_cast<size_t>(bop), index, pos);
+                } else {
+                    gen_expr(value);
+                    mark(id);
+                    emit_u8(opcode::_assign_op, static_cast<size_t>(bop), pos);
+                }
+            }
+            // x op= constant, where x is a plain local: one instruction.
+            bool update_local(size_t id, const binding& b, tt op, size_t value) {
+                binary_op bop = binary_op::_add;
+                if (b.kind != bind_kind::_local || boxed(b) || known.count(b.var) != 0 ||
+                    op == tt::_s_and || op == tt::_s_or || !to_binary_op(op, bop)) {
+                    return false;
+                }
+                size_t index = 0;
+                if (!constant_operand(value, index)) {
+                    return false;
+                }
+                const size_t slot = sc.vars[b.var].slot;
                 mark(id);
-                emit_u8(opcode::_assign_op, static_cast<size_t>(bop), pos);
+                emit_bytes({ static_cast<uint8_t>(opcode::_update_local),
+                    static_cast<uint8_t>(slot & 0xff), static_cast<uint8_t>(slot >> 8),
+                    static_cast<uint8_t>(bop),
+                    static_cast<uint8_t>(index & 0xff), static_cast<uint8_t>(index >> 8) }, s.pos_of(id));
+                return true;
             }
             void gen_assign(size_t id) {
                 const parser::node n = s.node_of(id);
@@ -1368,6 +1393,9 @@ namespace opl {
                         result = evaluate_compound(b, op, value);
                         if (result.value) {
                             gen_value(result.value, pos);
+                        } else if (update_local(id, b, op, value)) {
+                            remember(b, result);
+                            break;
                         } else {
                             gen_load(b, name, pos);
                             gen_compound(id, op, value);
@@ -1380,7 +1408,7 @@ namespace opl {
                 }
                 case nt::_index: {
                     gen_expr(s.child_of(target, 0));
-                    gen_expr(s.child_of(target, 1));
+                    gen_read_only(s.child_of(target, 1));
                     if (plain) {
                         gen_expr(value);
                     } else {
@@ -1698,12 +1726,75 @@ namespace opl {
                 std::vector<size_t> chain;
                 for (size_t first = gen_start(id); first != NONE; first = gen_start(id)) {
                     chain.push_back(id);
+                    // An operator only reads its left operand, so a string
+                    // there needs no copy.
+                    if (reads_operands(id) && is_string(first)) {
+                        gen_read_only(first);
+                        break;
+                    }
                     id = first;
                 }
                 for (size_t i = chain.size(); i-- > 0;) {
                     gen_finish(chain[i]);
                 }
             }
+            // ---- Constant operands ----
+            // Whether a node is an operator that takes both values and keeps
+            // neither: every binary one but && and ||.
+            bool reads_operands(size_t id) const {
+                if (s.node_of(id).type != nt::_binary) {
+                    return false;
+                }
+                const tt op = s.token_at(s.node_of(id).token).type;
+                return op != tt::_and && op != tt::_or;
+            }
+            bool is_string(size_t id) {
+                return object_cast<string>(evaluate(id).value) != nullptr;
+            }
+            // Writes an expression whose value is only read by what comes next.
+            // A constant string is then not copied.
+            void gen_read_only(size_t id) {
+                if (const string* text = object_cast<string>(evaluate(id).value)) {
+                    check_skipped(id);
+                    mark(id);
+                    const size_t pos = s.pos_of(id);
+                    const std::string bytes(text->data(), text->size());
+                    emit_u16(opcode::_load_literal, string_constant(bytes, pos), pos);
+                } else {
+                    gen_expr(id);
+                }
+            }
+            // If the expression is a constant that an instruction can take as
+            // its operand, gives its index among the constants. Nothing is
+            // pushed for it then.
+            bool constant_operand(size_t id, size_t& index) {
+                const object* value = evaluate(id).value;
+                if (!value) {
+                    return false;
+                }
+                const size_t pos = s.pos_of(id);
+                const integer* i = object_cast<integer>(value);
+                const fixed* f = object_cast<fixed>(value);
+                const string* text = object_cast<string>(value);
+                if (!i && !f && !text) {
+                    return false;
+                }
+                check_skipped(id);
+                if (i) {
+                    index = integer_constant(i->value(), pos);
+                } else if (f) {
+                    index = fixed_constant(f->value(), pos);
+                } else {
+                    index = string_constant(std::string(text->data(), text->size()), pos);
+                }
+                return true;
+            }
+            // op, u8 kind, u16 constant
+            void emit_with_constant(opcode op, size_t kind, size_t index, size_t pos) {
+                emit_bytes({ static_cast<uint8_t>(op), static_cast<uint8_t>(kind),
+                    static_cast<uint8_t>(index & 0xff), static_cast<uint8_t>(index >> 8) }, pos);
+            }
+
             // Writes the expression, or returns the operand that must be written
             // before gen_finish() can write the rest of it.
             size_t gen_start(size_t id) {
@@ -1791,7 +1882,7 @@ namespace opl {
                     gen_call(id);
                     break;
                 case nt::_index:
-                    gen_expr(s.child_of(id, 1));
+                    gen_read_only(s.child_of(id, 1));
                     mark(id);
                     emit(opcode::_get_index, pos);
                     break;
@@ -1832,20 +1923,27 @@ namespace opl {
                     emit(opcode::_to_bool, pos);
                     return;
                 }
-                gen_expr(right);
-                mark(id);
+                if (op == tt::_eq || op == tt::_ne) {
+                    gen_read_only(right);
+                    mark(id);
+                    emit(op == tt::_eq ? opcode::_eq : opcode::_ne, pos);
+                    return;
+                }
                 binary_op bop = binary_op::_add;
                 compare_op cop = compare_op::_lt;
-                if (op == tt::_eq) {
-                    emit(opcode::_eq, pos);
-                } else if (op == tt::_ne) {
-                    emit(opcode::_ne, pos);
-                } else if (to_compare_op(op, cop)) {
-                    emit_u8(opcode::_compare, static_cast<size_t>(cop), pos);
-                } else if (to_binary_op(op, bop)) {
-                    emit_u8(opcode::_binary, static_cast<size_t>(bop), pos);
-                } else {
+                const bool compares = to_compare_op(op, cop);
+                if (!compares && !to_binary_op(op, bop)) {
                     fail("Internal error: unexpected binary operator", pos);
+                }
+                const size_t kind = compares ? static_cast<size_t>(cop) : static_cast<size_t>(bop);
+                size_t index = 0;
+                if (constant_operand(right, index)) {
+                    mark(id);
+                    emit_with_constant(compares ? opcode::_compare_const : opcode::_binary_const, kind, index, pos);
+                } else {
+                    gen_expr(right);
+                    mark(id);
+                    emit_u8(compares ? opcode::_compare : opcode::_binary, kind, pos);
                 }
             }
             // new X(args): the class and the arguments, then NEW.

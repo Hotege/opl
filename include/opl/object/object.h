@@ -229,6 +229,7 @@ namespace opl {
         object* gc_next;    // next object in the collector's list of all objects
         bool gc_marked;     // reached during the current collection
         const object_type tag;
+        uint16_t gc_block;  // size of the pooled memory block it is in, or 0
     };
 
     /**

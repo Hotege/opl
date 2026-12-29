@@ -9,6 +9,8 @@
 
 #include "object/object.h"
 
+#include <cstddef>
+#include <new>
 #include <utility>
 
 namespace opl {
@@ -24,6 +26,9 @@ namespace opl {
      * Marking uses a work list instead of recursion, so a very deep chain of
      * objects cannot overflow the C++ stack.
      *
+     * The memory of a small object that was freed is kept in a pool, one
+     * list for each size, and used for the next object of that size.
+     *
      * Not copyable. Objects that are not made by this collector (boolean::get
      * and null::get) are never freed by it.
      */
@@ -38,7 +43,20 @@ namespace opl {
         /** @brief Makes an object of type T, which is freed by this collector. */
         template<class T, class... Args>
         T* make(Args&&... args) {
-            T* o = new T(std::forward<Args>(args)...);
+            constexpr size_t size = block_size(sizeof(T), alignof(T));
+            T* o;
+            if constexpr (size != 0) {
+                void* memory = take_block(size);
+                try {
+                    o = ::new (memory) T(std::forward<Args>(args)...);
+                } catch (...) {
+                    give_block(memory, size);
+                    throw;
+                }
+                static_cast<object*>(o)->gc_block = static_cast<uint16_t>(size);
+            } else {
+                o = new T(std::forward<Args>(args)...);
+            }
             link(o);
             account(o->memory_size());
             return o;
@@ -87,6 +105,20 @@ namespace opl {
          */
         void collect(object* const* roots, size_t root_count);
     private:
+        friend class _gc;
+        // Blocks are multiples of BLOCK_STEP, up to MAX_BLOCK bytes.
+        static constexpr size_t BLOCK_STEP = 8;
+        static constexpr size_t MAX_BLOCK = 256;
+        // The block that an object of this size and alignment is put in, or 0
+        // when it is not pooled.
+        static constexpr size_t block_size(size_t size, size_t alignment) {
+            return size <= MAX_BLOCK && alignment <= alignof(std::max_align_t)
+                ? (size + BLOCK_STEP - 1) / BLOCK_STEP * BLOCK_STEP : 0;
+        }
+        void* take_block(size_t size);
+        void give_block(void* memory, size_t size) noexcept;
+        void trim_pool() noexcept;
+        void destroy(object* o) noexcept;
         void link(object* o);
         class _gc* impl;        // pimpl: the actual state is defined in gc.cpp
         bool due = false;       // see should_collect()

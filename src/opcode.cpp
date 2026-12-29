@@ -68,6 +68,12 @@ namespace opl {
             { "JUMP_IF_FALSE_OR_POP",   5, -1 },
             { "JUMP_IF_TRUE_OR_POP",    5, -1 },
             { "JUMP_IF_TRUE",           5, -1 },
+
+            { "LOAD_LITERAL",           3, +1 },
+            { "BINARY_CONST",           4,  0 },
+            { "ASSIGN_CONST",           4,  0 },
+            { "COMPARE_CONST",          4,  0 },
+            { "UPDATE_LOCAL",           6,  0 },
         };
         static_assert(sizeof(TABLE) / sizeof(TABLE[0]) == static_cast<size_t>(opcode::_count),
             "TABLE must have one row per opcode");

@@ -110,6 +110,14 @@ s[0] = "c"
 b = new Base("z")
 b.name += "y"
 print(s, b.name)
+function total(n)
+    t = ""
+    t += "x"
+    t += n
+    return t
+end
+i += i
+print(total("y"), i)
 )";
 
     class oplSerializerTest : public ::testing::Test {
@@ -268,7 +276,7 @@ print(s, b.name)
         EXPECT_TRUE(has(error_of(bad), "checksum"));
         bad = good;
         bad[4] = 9;
-        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 2)"));
+        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 3)"));
     }
 
     // Damage that the checksum does not catch must end in an error or in a

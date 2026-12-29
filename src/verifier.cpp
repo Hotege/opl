@@ -119,11 +119,17 @@ namespace opl {
                 const auto slot = [&](size_t i) { return i < c->local_count(); };
                 const auto name = [&](size_t i) { return i < c->name_count(); };
                 object* value = nullptr;
+                // A constant that an instruction may take as its right operand.
+                const auto operand = [&](size_t i) {
+                    return c->get_constant(value, i) &&
+                        (object_cast<integer>(value) || object_cast<fixed>(value) || object_cast<string>(value));
+                };
                 switch (static_cast<opcode>(p[0])) {
                 case opcode::_load_const:
                     return c->get_constant(value, read_u16(p + 1)) &&
                         (object_cast<integer>(value) || object_cast<fixed>(value));
                 case opcode::_load_string:
+                case opcode::_load_literal:
                     return c->get_constant(value, read_u16(p + 1)) && object_cast<string>(value);
                 case opcode::_load_local:
                 case opcode::_store_local:
@@ -150,6 +156,14 @@ namespace opl {
                     return p[1] <= static_cast<uint8_t>(binary_op::_r_shift);
                 case opcode::_compare:
                     return p[1] <= static_cast<uint8_t>(compare_op::_ge);
+                case opcode::_binary_const:
+                case opcode::_assign_const:
+                    return p[1] <= static_cast<uint8_t>(binary_op::_r_shift) && operand(read_u16(p + 2));
+                case opcode::_compare_const:
+                    return p[1] <= static_cast<uint8_t>(compare_op::_ge) && operand(read_u16(p + 2));
+                case opcode::_update_local:
+                    return slot(read_u16(p + 1)) && p[3] <= static_cast<uint8_t>(binary_op::_r_shift) &&
+                        operand(read_u16(p + 4));
                 case opcode::_build_class: {
                     if (!name(read_u16(p + 1)) || p[3] > 1) {
                         return false;
@@ -276,6 +290,9 @@ namespace opl {
                 case opcode::_jump_if_true:
                 case opcode::_jump_if_false_or_pop:
                 case opcode::_jump_if_true_or_pop:
+                case opcode::_binary_const:
+                case opcode::_assign_const:
+                case opcode::_compare_const:
                     return 1;
                 case opcode::_binary:
                 case opcode::_assign_op:
