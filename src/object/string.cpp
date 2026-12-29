@@ -107,9 +107,11 @@ namespace opl {
         if (op != binary_op::_add || !s) {
             return object::binary(m, op, rhs);
         }
-        string* result = m.heap().make<string>(data(), size());
+        string* result = m.heap().make<string>("", size_t{ 0 });
+        result->impl->bytes.reserve(size() + s->size());     // one allocation
+        result->append(data(), size());
         result->append(s->data(), s->size());
-        m.heap().account(s->size());
+        m.heap().account(size() + s->size());
         return result;
     }
     object* string::assign_op(vm& m, binary_op op, object* rhs) {

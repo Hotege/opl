@@ -1229,6 +1229,20 @@ TEST_F(oplVmTest, a_builtin_method_of_another_type_is_an_error) {
     EXPECT_EQ(run("\"ab\".append(1)\n"), "error: 'string' object has no method 'append'\n  at <main>, line 1");
 }
 
+TEST_F(oplVmTest, integer_division_and_shifts_in_the_vm_follow_the_objects) {
+    EXPECT_EQ(run("function f(a, b)\nprint(a // b, a % b)\nend\nf(7, 2)\nf(-7, 2)\nf(7, -2)\nf(-7, -2)\n"
+        "f(6, -1)\nf(-9223372036854775808, -1)\n"),
+        "3 1\n-4 1\n-4 -1\n3 -1\n-6 0\n-9223372036854775808 0\n");
+    EXPECT_EQ(run("function f(a, n)\nprint(a << n, a >> n)\nend\nf(-5, 0)\nf(-5, 1)\nf(1, 63)\n"),
+        "-5 -5\n-10 -3\n-9223372036854775808 0\n");
+    EXPECT_EQ(run("x = 1\nprint(x % 0)\n"), "error: integer modulo by zero\n  at <main>, line 2");
+    EXPECT_EQ(run("x = 1\nprint(x << 64)\n"), "error: shift count 64 is out of range 0..63\n  at <main>, line 2");
+}
+
+TEST_F(oplVmTest, a_string_can_be_concatenated_with_itself) {
+    EXPECT_EQ(run("function f(s)\nt = s + s\nt += t\nreturn t + \"\"\nend\nprint(f(\"ab\"), f(\"\"))\n"), "abababab \n");
+}
+
 TEST_F(oplVmTest, large_strings_are_collected_long_before_there_are_many_objects) {
     EXPECT_EQ(run("base = \"x\"\ni = 0\nwhile i < 20\nbase += base\ni += 1\nend\n"
         "i = 0\nwhile i < 200\nt = base + \"y\"\ni += 1\nend\nprint(base.size())\n"), "1048576\n");

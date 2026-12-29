@@ -205,6 +205,14 @@ namespace opl {
             return slot;
         }
 
+        // Fails unless the code of frame f may use this member. Nearly all
+        // members that are used are public, and then there is nothing to do.
+        static void check_member(const class_object::member& mem, const frame* f, size_t name) {
+            if (mem.access != member_access::_public) {
+                class_object::check_access(mem, f->body->get_name(name), f->fn ? f->fn->owner() : nullptr);
+            }
+        }
+
         // The member of cls that a name of body means, or nullptr.
         static const class_object::member* member_of(code* body, size_t name, const class_object* cls) {
             const void* hit = body->cached_member(name, cls->serial);
@@ -237,6 +245,34 @@ namespace opl {
             case binary_op::_b_and: result = x & y; break;
             case binary_op::_b_or:  result = x | y; break;
             case binary_op::_b_xor: result = x ^ y; break;
+            // A zero or -1 divisor and a bad shift count are left to
+            // integer::binary, which has the rules and the errors for them.
+            case binary_op::_i_div:
+            case binary_op::_mod: {
+                const int64_t p = a->value();
+                const int64_t q = b->value();
+                if (q == 0 || q == -1) {
+                    return nullptr;
+                }
+                // Rounds down, so the remainder has the sign of the divisor.
+                const int64_t rest = p % q;
+                const bool down = rest != 0 && ((rest < 0) != (q < 0));
+                const int64_t value = (op == binary_op::_mod) ? (down ? rest + q : rest) : p / q - (down ? 1 : 0);
+                return heap.make_integer(value);
+            }
+            case binary_op::_l_shift:
+                if (y > 63) {
+                    return nullptr;
+                }
+                result = x << y;
+                break;
+            case binary_op::_r_shift: {
+                if (y > 63) {
+                    return nullptr;
+                }
+                const int64_t p = a->value();
+                return heap.make_integer(p < 0 ? ~(~p >> y) : p >> y);
+            }
             default:                return nullptr;
             }
             return heap.make_integer(static_cast<int64_t>(result));
@@ -457,7 +493,7 @@ namespace opl {
                         if (instance* o = object_cast<instance>(stack[sp - 1])) {
                             const class_object::member* mem = member_of(f->body, index, o->klass);
                             if (mem && mem->kind == member_kind::_field) {
-                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 stack[sp - 1] = o->slots[mem->index];
                                 break;
                             }
@@ -473,7 +509,7 @@ namespace opl {
                         if (instance* o = object_cast<instance>(target)) {
                             const class_object::member* mem = member_of(f->body, index, o->klass);
                             if (mem && mem->kind == member_kind::_field) {
-                                class_object::check_access(*mem, f->body->get_name(index), f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 o->slots[mem->index] = value;
                                 break;
                             }
@@ -513,7 +549,6 @@ namespace opl {
                     }
                     case opcode::_call_method: {
                         const size_t index = read_u16(ip);
-                        const char* name = f->body->get_name(index);
                         const size_t argc = ip[2];
                         ip += 3;
                         object* receiver = stack[sp - argc - 1];
@@ -522,30 +557,32 @@ namespace opl {
                         function* fn = nullptr;
                         switch (receiver->type()) {
                         case object_type::_list:
-                            result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<list*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_string:
-                            result = static_cast<string*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<string*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_dict:
-                            result = static_cast<dict*>(receiver)->call_builtin(m, f->body->builtin_at(index), name, args, argc);
+                            result = static_cast<dict*>(receiver)->call_builtin(m, f->body->builtin_at(index), f->body->get_name(index), args, argc);
                             break;
                         case object_type::_instance: {
                             const class_object* cls = static_cast<instance*>(receiver)->klass;
                             const class_object::member* mem = member_of(f->body, index, cls);
                             if (mem && (mem->kind == member_kind::_method || mem->kind == member_kind::_static_method)) {
-                                class_object::check_access(*mem, name, f->fn ? f->fn->owner() : nullptr);
+                                check_member(*mem, f, index);
                                 fn = mem->fn;
                                 break;
                             }
                         }
                         [[fallthrough]];        // for the error
-                        default:
+                        default: {
+                            const char* name = f->body->get_name(index);
                             fn = receiver->find_method(m, name);
                             if (!fn) {
                                 result = receiver->call_method(m, name, args, argc);
                             }
                             break;
+                        }
                         }
                         if (fn) {
                             // A method written in opl: a frame, with the receiver as its callee.

@@ -30,6 +30,9 @@ namespace opl {
         using entry = std::unordered_map<std::string, class_object::member>::value_type;
         std::unordered_map<const char*, const entry*> found;
         std::vector<object*> statics;   // the static fields that this class declares
+        // The member "init", looked up for the first new and kept.
+        const class_object::member* init = nullptr;
+        bool init_known = false;
         size_t field_total = 0;         // the slots of an instance
     };
 
@@ -81,6 +84,7 @@ namespace opl {
     }
 
     void class_object::add_field(const char* name, member_access access) {
+        impl->init_known = false;
         const auto it = impl->members.find(name);
         if (it != impl->members.end()) {
             if (it->second.declarer == this) {
@@ -92,6 +96,7 @@ namespace opl {
         impl->members[name] = member{ member_kind::_field, access, this, impl->field_total++, nullptr };
     }
     void class_object::add_method(const char* name, member_access access, function* fn, bool is_static) {
+        impl->init_known = false;
         const member_kind kind = is_static ? member_kind::_static_method : member_kind::_method;
         const auto it = impl->members.find(name);
         if (it != impl->members.end()) {
@@ -106,6 +111,7 @@ namespace opl {
         impl->members[name] = member{ kind, access, this, 0, fn };
     }
     void class_object::add_static_field(const char* name, member_access access, object* value) {
+        impl->init_known = false;
         const auto it = impl->members.find(name);
         if (it != impl->members.end()) {
             if (it->second.declarer == this) {
@@ -157,7 +163,11 @@ namespace opl {
         return mem->fn;
     }
     function* class_object::constructor(const class_object* caller) const {
-        const member* mem = find("init");
+        if (!impl->init_known) {
+            impl->init = find("init");
+            impl->init_known = true;
+        }
+        const member* mem = impl->init;
         if (!mem) {
             return nullptr;
         }
