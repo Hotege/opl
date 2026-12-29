@@ -21,7 +21,7 @@ namespace opl {
             if (const string* s = object_cast<string>(value)) {
                 return tools::quote(s->data(), s->size());
             }
-            const string* t = value->to_string(m);
+            const string* t = ops::to_string(m, value);
             return std::string(t->data(), t->size());
         }
 

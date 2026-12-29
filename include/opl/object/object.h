@@ -4,6 +4,8 @@
  *        enums and the error type shared by all object classes.
  *
  * In opl every value is an object, including integers, floats and booleans.
+ * An object* may hold an integer in the pointer itself, so values are used
+ * through the class ops, below.
  * Objects are created and owned by the garbage collector (mark and sweep), so
  * they are never copied and never deleted by hand.
  *
@@ -114,6 +116,7 @@ namespace opl {
         object(const object&) = delete;
         object& operator=(const object&) = delete;
 
+    protected:
         /** @brief The class of this object, see object_cast(). */
         object_type type() const {
             return tag;
@@ -222,10 +225,10 @@ namespace opl {
          *        by calling g.mark() on each. Default: refers to nothing.
          */
         virtual void trace(gc& g);
-    protected:
         explicit object(object_type _kind = object_type::_other);
     private:
         friend class gc;
+        friend class ops;
         object* gc_next;    // next object in the collector's list of all objects
         bool gc_marked;     // reached during the current collection
         const object_type tag;
@@ -233,17 +236,88 @@ namespace opl {
     };
 
     /**
+     * @brief The only way to use a value that is held as an object*.
+     *
+     * Most integers are not objects in memory: the pointer itself holds the
+     * number, with its lowest bit set (every real object is at an even
+     * address). Such a pointer must never be dereferenced, which is why the
+     * operations of object are protected: call them through this class, which
+     * handles both kinds of value. A pointer to a particular class, such as
+     * list*, always points at a real object.
+     *
+     * To read an integer use ops::to_integer() (integer.h). object_cast<integer>
+     * does not exist, and dynamic_cast or static_cast must not be used on an
+     * object* that may be an integer.
+     *
+     * Each function does what the operation of the same name of object does.
+     * value and target arguments must not be null.
+     */
+    class OPL_EXPORT ops final {
+    public:
+        // ---- Small integers, held in the pointer itself ----
+        static constexpr intptr_t SMALL_MAX = INTPTR_MAX >> 1;
+        static constexpr intptr_t SMALL_MIN = INTPTR_MIN >> 1;
+        static bool is_small(const object* o) {
+            return (reinterpret_cast<uintptr_t>(o) & 1) != 0;
+        }
+        static bool both_small(const object* a, const object* b) {
+            return (reinterpret_cast<uintptr_t>(a) & reinterpret_cast<uintptr_t>(b) & 1) != 0;
+        }
+        static bool fits_small(int64_t v) {
+            return v >= SMALL_MIN && v <= SMALL_MAX;
+        }
+        /** @brief v must satisfy fits_small(). gc::make_integer() takes any value. */
+        static object* small(int64_t v) {
+            return reinterpret_cast<object*>((static_cast<uintptr_t>(v) << 1) | 1);
+        }
+        /** @brief o must satisfy is_small(). */
+        static int64_t small_value(const object* o) {
+            return reinterpret_cast<intptr_t>(o) >> 1;
+        }
+        /** @brief Reads an integer of either kind. false if o is not an integer. */
+        static bool to_integer(const object* o, int64_t& value);
+
+        // ---- Operations ----
+        static object_type type(const object* o) {
+            return is_small(o) ? object_type::_integer : o->tag;
+        }
+        static const char* type_name(const object* o) {
+            return is_small(o) ? "integer" : o->type_name();
+        }
+        static bool truthy(const object* o) {
+            return is_small(o) ? small_value(o) != 0 : o->truthy();
+        }
+        static size_t hash(const object* o);
+        static bool equals(const object* lhs, const object* rhs);
+        static bool eql(const object* lhs, const object* rhs);
+        static bool compare(const object* lhs, compare_op op, const object* rhs);
+        static string* to_string(vm& m, const object* o);
+        static object* unary(vm& m, unary_op op, object* o);
+        static object* binary(vm& m, object* lhs, binary_op op, object* rhs);
+        static object* assign_op(vm& m, object* target, binary_op op, object* rhs);
+        static object* get_index(vm& m, object* target, object* key);
+        static void set_index(vm& m, object* target, object* key, object* value);
+        static object* call(vm& m, object* callee, object** args, size_t argc);
+        static object* call_method(vm& m, object* receiver, const char* name, object** args, size_t argc);
+        static function* find_method(vm& m, object* receiver, const char* name);
+        static object* get_attr(vm& m, object* target, const char* name);
+        static void set_attr(vm& m, object* target, const char* name, object* value);
+    };
+
+    /**
      * @brief o as a T, or nullptr if it is null or of another class. Like
      *        dynamic_cast, but it only reads the type of the object. T is one
-     *        of the classes of the library.
+     *        of the classes of the library other than integer.
      */
     template<class T>
     T* object_cast(object* o) {
-        return o && o->type() == T::TYPE ? static_cast<T*>(o) : nullptr;
+        static_assert(T::TYPE != object_type::_integer, "use ops::to_integer()");
+        return o && ops::type(o) == T::TYPE ? static_cast<T*>(o) : nullptr;
     }
     template<class T>
     const T* object_cast(const object* o) {
-        return o && o->type() == T::TYPE ? static_cast<const T*>(o) : nullptr;
+        static_assert(T::TYPE != object_type::_integer, "use ops::to_integer()");
+        return o && ops::type(o) == T::TYPE ? static_cast<const T*>(o) : nullptr;
     }
 }
 

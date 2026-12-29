@@ -70,7 +70,7 @@ namespace opl {
             if (auto s = object_cast<string>(o)) {
                 return quote(s->data(), s->size());
             }
-            const string* text = o->to_string(m);
+            const string* text = ops::to_string(m, o);
             return std::string(text->data(), text->size());
         }
 

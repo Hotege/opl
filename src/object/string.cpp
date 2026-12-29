@@ -26,11 +26,10 @@ namespace opl {
     namespace {
         // The index of a string subscript, which must be an integer in range.
         size_t check_index(const string& s, object* key) {
-            auto i = object_cast<integer>(key);
-            if (!i) {
-                tools::fail("string indices must be integers, not '%s'", key->type_name());
+            int64_t v = 0;
+            if (!ops::to_integer(key, v)) {
+                tools::fail("string indices must be integers, not '%s'", ops::type_name(key));
             }
-            const int64_t v = i->value();
             if (v < 0 || static_cast<uint64_t>(v) >= s.size()) {
                 tools::fail("string index %lld is out of range (size %zu)",
                     static_cast<long long>(v), s.size());
@@ -146,7 +145,7 @@ namespace opl {
         const size_t i = check_index(*this, key);
         auto s = object_cast<string>(value);
         if (!s) {
-            tools::fail("a string item must be assigned a string, not '%s'", value->type_name());
+            tools::fail("a string item must be assigned a string, not '%s'", ops::type_name(value));
         }
         if (s->size() != 1) {
             tools::fail("a string item must be assigned a string of one byte, not %zu bytes", s->size());

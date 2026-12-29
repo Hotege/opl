@@ -140,9 +140,10 @@ namespace opl {
                 return added.first->second;
             }
             void constant(std::string& out, object* value) {
-                if (const integer* i = object_cast<integer>(value)) {
+                int64_t whole = 0;
+                if (ops::to_integer(value, whole)) {
                     put(out, TAG_INTEGER, 1);
-                    put(out, static_cast<uint64_t>(i->value()), 8);
+                    put(out, static_cast<uint64_t>(whole), 8);
                 } else if (const fixed* f = object_cast<fixed>(value)) {
                     const double number = f->value();
                     uint64_t bits = 0;
@@ -300,7 +301,7 @@ namespace opl {
             void one_constant(code* c) {
                 switch (in.get(1)) {
                 case TAG_INTEGER:
-                    c->add_constant(heap.make<integer>(static_cast<int64_t>(in.get(8))));
+                    c->add_constant(heap.make_integer(static_cast<int64_t>(in.get(8))));
                     break;
                 case TAG_FIXED: {
                     const uint64_t bits = in.get(8);

@@ -7,6 +7,7 @@
 #ifndef _OPL_GC_
 #define _OPL_GC_
 
+#include "object/integer.h"
 #include "object/object.h"
 
 #include <cstddef>
@@ -63,12 +64,12 @@ namespace opl {
         }
         /**
          * @brief An integer with this value: what + and the other operators
-         *        give. Use it rather than make<integer>().
-         *
-         * Integers are immutable, so a small one is made once and then shared,
-         * and the memory of one that was freed is used again.
+         *        give. Nearly always no object is made: the pointer holds the
+         *        value (see ops).
          */
-        integer* make_integer(int64_t value);
+        object* make_integer(int64_t value) {
+            return ops::fits_small(value) ? ops::small(value) : make<integer>(value);
+        }
         /**
          * @brief A fixed with this value. Use it rather than make<fixed>(): the
          *        memory of one that was freed is used again.

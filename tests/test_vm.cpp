@@ -34,7 +34,7 @@ namespace {
 
     // apply(f, x): calls the opl function f with x, from native code.
     opl::object* native_apply(opl::vm& m, opl::object** args, size_t) {
-        opl::function* f = dynamic_cast<opl::function*>(args[0]);
+        opl::function* f = opl::object_cast<opl::function>(args[0]);
         opl::object* arg[] = { args[1] };
         return f->call(m, arg, 1);
     }
@@ -43,17 +43,17 @@ namespace {
     // heap grew while f ran. A native callback must not be interrupted by a collection, because
     // the native code may hold objects that nothing else refers to.
     opl::object* native_measure(opl::vm& m, opl::object** args, size_t) {
-        opl::function* f = dynamic_cast<opl::function*>(args[0]);
+        opl::function* f = opl::object_cast<opl::function>(args[0]);
         const size_t before = m.heap().count();
         f->call(m, nullptr, 0);
         const size_t after = m.heap().count();
-        return m.heap().make<opl::integer>(static_cast<int64_t>(after - before));
+        return m.heap().make_integer(static_cast<int64_t>(after - before));
     }
 
     // change(): assigns the global x, as native code of an embedder may, and returns 5.
     opl::object* native_change(opl::vm& m, opl::object**, size_t) {
-        m.set_global("x", m.heap().make<opl::integer>(100));
-        return m.heap().make<opl::integer>(5);
+        m.set_global("x", m.heap().make_integer(100));
+        return m.heap().make_integer(5);
     }
 
     class oplVmTest : public ::testing::Test {
@@ -95,7 +95,7 @@ namespace {
             return text.substr(0, text.find('\n'));
         }
         std::string show(opl::object* value) {
-            const opl::string* text = value->to_string(vm);
+            const opl::string* text = opl::ops::to_string(vm, value);
             return std::string(text->data(), text->size());
         }
     };
@@ -377,11 +377,11 @@ TEST_F(oplVmTest, no_collection_runs_while_native_code_is_in_the_middle_of_a_cal
 
 TEST_F(oplVmTest, a_function_of_the_program_can_be_called_from_the_host) {
     ASSERT_EQ(run("function add(a, b)\n    return a + b\nend\nfunction div(a, b)\n    return a // b\nend\n"), "");
-    opl::function* add = dynamic_cast<opl::function*>(vm.get_global("add"));
-    opl::function* div = dynamic_cast<opl::function*>(vm.get_global("div"));
+    opl::function* add = opl::object_cast<opl::function>(vm.get_global("add"));
+    opl::function* div = opl::object_cast<opl::function>(vm.get_global("div"));
     ASSERT_NE(add, nullptr);
     ASSERT_NE(div, nullptr);
-    opl::object* args[] = { vm.heap().make<opl::integer>(7), vm.heap().make<opl::integer>(0) };
+    opl::object* args[] = { vm.heap().make_integer(7), vm.heap().make_integer(0) };
     EXPECT_EQ(show(add->call(vm, args, 2)), "7");
     EXPECT_EQ(fails([&] { div->call(vm, args, 2); }), "integer division by zero");
     EXPECT_EQ(fails([&] { add->call(vm, args, 1); }), "add() takes 2 argument(s) but 1 were given");
@@ -392,7 +392,7 @@ TEST_F(oplVmTest, a_function_of_the_program_can_be_called_from_the_host) {
 
 TEST_F(oplVmTest, globals_are_shared_with_the_host_and_stay_between_runs) {
     EXPECT_EQ(vm.get_global("answer"), nullptr);
-    vm.set_global("answer", vm.heap().make<opl::integer>(42));
+    vm.set_global("answer", vm.heap().make_integer(42));
     EXPECT_EQ(run("print(answer)\nanswer = answer + 1\nx = \"set by the program\"\n"), "42\n");
     EXPECT_EQ(show(vm.get_global("answer")), "43");
     EXPECT_EQ(show(vm.get_global("x")), "set by the program");
@@ -1102,8 +1102,8 @@ TEST_F(oplVmTest, code_that_two_vms_run_uses_the_globals_of_the_one_that_runs_it
     other.set_output([](const char* text, size_t size, void* user) {
         static_cast<std::string*>(user)->append(text, size);
     }, &out);
-    vm.set_global("n", vm.heap().make<opl::integer>(1));
-    other.set_global("n", other.heap().make<opl::integer>(100));
+    vm.set_global("n", vm.heap().make_integer(1));
+    other.set_global("n", other.heap().make_integer(100));
     ASSERT_TRUE(vm.run(comp.result()));
     ASSERT_TRUE(other.run(comp.result()));
     ASSERT_TRUE(vm.run(comp.result()));
@@ -1265,4 +1265,17 @@ TEST_F(oplVmTest, constant_operands_work_as_loaded_values_do) {
     EXPECT_EQ(run("x = null\nx += 1\n"), "error: unsupported operand types for +: 'null' and 'integer'\n  at <main>, line 2");
     EXPECT_EQ(run("function f(x)\nx //= 0\nend\nf(1)\n"),
         "error: integer division by zero\n  at f, line 2\n  at <main>, line 4");
+}
+
+TEST_F(oplVmTest, integers_at_the_edge_of_what_a_pointer_holds) {
+    // 2^62 - 1 is the largest that needs no object on a 64 bit machine.
+    EXPECT_EQ(run("function f(a)\nb = a + 1\nc = b - 1\nd = {}\nd[b] = 1\nl = [b, c]\n"
+        "print(a, b, c, b > a, a == c, d[a + 1], l, -b, b // 3, b % 7, b >> 1, b * b)\n"
+        "b += 1\nb -= 2\nprint(b == a, b)\nend\nf(4611686018427387903)\n"),
+        "4611686018427387903 4611686018427387904 4611686018427387903 true true 1 "
+        "[4611686018427387904, 4611686018427387903] -4611686018427387904 1537228672809129301 "
+        "4 2305843009213693952 0\ntrue 4611686018427387903\n");
+    EXPECT_EQ(run("x = 5\nx.size()\n"), "error: 'integer' object has no method 'size'\n  at <main>, line 2");
+    EXPECT_EQ(run("x = 5\nx[0] = 1\n"), "error: 'integer' object does not support item assignment\n  at <main>, line 2");
+    EXPECT_EQ(run("x = 5\nx()\n"), "error: 'integer' object is not callable\n  at <main>, line 2");
 }

@@ -26,6 +26,11 @@ namespace opl {
          * Receives the arguments as they are, and must return an object, never
          * nullptr: return null::get() when there is nothing to return. It checks
          * argc itself and throws runtime_error on a wrong count or type.
+         *
+         * An argument may be an integer that is held in the pointer: use the
+         * arguments through the class ops (object.h), and never dereference
+         * one before its type is known. The same holds for every object* that
+         * the library gives out.
          */
         using callback = object* (*)(vm& m, object** args, size_t argc);
 

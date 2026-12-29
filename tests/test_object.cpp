@@ -64,36 +64,43 @@ namespace {
         bool equals(const opl::object*) const override { return true; }
     };
 
+    // The value of an integer, held in the pointer or in an object.
+    int64_t int_of(const opl::object* o) {
+        int64_t v = 0;
+        EXPECT_TRUE(opl::ops::to_integer(o, v));
+        return v;
+    }
+
     class oplObjectTest : public testing::Test {
     protected:
         opl::vm vm;
     protected:
-        opl::integer* I(int64_t v) { return vm.heap().make<opl::integer>(v); }
+        opl::object* I(int64_t v) { return vm.heap().make_integer(v); }
         opl::fixed* F(double v) { return vm.heap().make<opl::fixed>(v); }
         opl::string* S(const char* s) { return vm.heap().make<opl::string>(s); }
         opl::dict* D() { return vm.heap().make<opl::dict>(); }
         opl::cell* C(opl::object* v = nullptr) { return vm.heap().make<opl::cell>(v); }
 
         std::string text(opl::object* o) {
-            opl::string* s = o->to_string(vm);
+            opl::string* s = opl::ops::to_string(vm, o);
             return std::string(s->data(), s->size());
         }
         // "<type> <text>"
         std::string show(opl::object* o) {
-            return std::string(o->type_name()) + " " + text(o);
+            return std::string(opl::ops::type_name(o)) + " " + text(o);
         }
         std::string bin(opl::object* a, bop op, opl::object* b) {
-            return show(a->binary(vm, op, b));
+            return show(opl::ops::binary(vm, a, op, b));
         }
         std::string un(opl::object* a, uop op) {
-            return show(a->unary(vm, op));
+            return show(opl::ops::unary(vm, op, a));
         }
         std::string bin_error(opl::object* a, bop op, opl::object* b) {
-            return fails([&] { a->binary(vm, op, b); });
+            return fails([&] { opl::ops::binary(vm, a, op, b); });
         }
         // d[key], with a string key
         opl::object* at(opl::object* d, const char* key) {
-            return d->get_index(vm, S(key));
+            return opl::ops::get_index(vm, d, S(key));
         }
     };
 }
@@ -104,9 +111,9 @@ TEST_F(oplObjectTest, integer_basics) {
     EXPECT_EQ(show(I(200)), "integer 200");
     EXPECT_EQ(show(I(-5)), "integer -5");
     EXPECT_EQ(show(I(INT_MIN64)), "integer -9223372036854775808");
-    EXPECT_TRUE(I(1)->truthy());
-    EXPECT_FALSE(I(0)->truthy());
-    EXPECT_EQ(I(7)->hash(), I(7)->hash());
+    EXPECT_TRUE(opl::ops::truthy(I(1)));
+    EXPECT_FALSE(opl::ops::truthy(I(0)));
+    EXPECT_EQ(opl::ops::hash(I(7)), opl::ops::hash(I(7)));
 }
 
 TEST_F(oplObjectTest, integer_arithmetic) {
@@ -200,47 +207,47 @@ TEST_F(oplObjectTest, integer_type_errors) {
 }
 
 TEST_F(oplObjectTest, integer_equality) {
-    EXPECT_TRUE(I(1)->equals(I(1)));
-    EXPECT_FALSE(I(1)->equals(I(2)));
-    EXPECT_TRUE(I(1)->equals(F(1.0)));
-    EXPECT_FALSE(I(1)->equals(F(1.5)));
-    EXPECT_FALSE(I(1)->equals(S("1")));
-    EXPECT_FALSE(I(1)->equals(opl::boolean::get(true)));
+    EXPECT_TRUE(opl::ops::equals(I(1), I(1)));
+    EXPECT_FALSE(opl::ops::equals(I(1), I(2)));
+    EXPECT_TRUE(opl::ops::equals(I(1), F(1.0)));
+    EXPECT_FALSE(opl::ops::equals(I(1), F(1.5)));
+    EXPECT_FALSE(opl::ops::equals(I(1), S("1")));
+    EXPECT_FALSE(opl::ops::equals(I(1), opl::boolean::get(true)));
     // eql is stricter: the type must match, so 1 and 1.0 are different keys.
-    EXPECT_TRUE(I(1)->eql(I(1)));
-    EXPECT_FALSE(I(1)->eql(F(1.0)));
+    EXPECT_TRUE(opl::ops::eql(I(1), I(1)));
+    EXPECT_FALSE(opl::ops::eql(I(1), F(1.0)));
 }
 
 TEST_F(oplObjectTest, integer_comparison) {
-    EXPECT_TRUE(I(1)->compare(cop::_lt, I(2)));
-    EXPECT_FALSE(I(2)->compare(cop::_lt, I(2)));
-    EXPECT_TRUE(I(2)->compare(cop::_le, I(2)));
-    EXPECT_TRUE(I(3)->compare(cop::_gt, I(2)));
-    EXPECT_TRUE(I(2)->compare(cop::_ge, I(2)));
-    EXPECT_TRUE(I(1)->compare(cop::_lt, F(1.5)));
-    EXPECT_FALSE(I(2)->compare(cop::_lt, F(1.5)));
-    EXPECT_EQ(fails([&] { I(1)->compare(cop::_lt, S("a")); }),
+    EXPECT_TRUE(opl::ops::compare(I(1), cop::_lt, I(2)));
+    EXPECT_FALSE(opl::ops::compare(I(2), cop::_lt, I(2)));
+    EXPECT_TRUE(opl::ops::compare(I(2), cop::_le, I(2)));
+    EXPECT_TRUE(opl::ops::compare(I(3), cop::_gt, I(2)));
+    EXPECT_TRUE(opl::ops::compare(I(2), cop::_ge, I(2)));
+    EXPECT_TRUE(opl::ops::compare(I(1), cop::_lt, F(1.5)));
+    EXPECT_FALSE(opl::ops::compare(I(2), cop::_lt, F(1.5)));
+    EXPECT_EQ(fails([&] { opl::ops::compare(I(1), cop::_lt, S("a")); }),
               "'<' is not supported between 'integer' and 'string'");
 }
 
 TEST_F(oplObjectTest, integer_and_fixed_are_compared_exactly) {
     // 2^53 + 1 is not representable as a double. Rounding the integer first
     // would make these equal.
-    EXPECT_FALSE(I(9007199254740993LL)->equals(F(9007199254740992.0)));
-    EXPECT_TRUE(I(9007199254740993LL)->compare(cop::_gt, F(9007199254740992.0)));
+    EXPECT_FALSE(opl::ops::equals(I(9007199254740993LL), F(9007199254740992.0)));
+    EXPECT_TRUE(opl::ops::compare(I(9007199254740993LL), cop::_gt, F(9007199254740992.0)));
     EXPECT_TRUE(F(9007199254740992.0)->compare(cop::_lt, I(9007199254740993LL)));
     // The ends of the int64 range.
-    EXPECT_TRUE(I(INT_MIN64)->equals(F(-9223372036854775808.0)));
-    EXPECT_TRUE(I(INT_MAX64)->compare(cop::_lt, F(9223372036854775808.0)));
-    EXPECT_TRUE(I(INT_MAX64)->compare(cop::_gt, F(-1e30)));
-    EXPECT_TRUE(I(INT_MAX64)->compare(cop::_lt, F(INFINITY)));
-    EXPECT_TRUE(I(INT_MIN64)->compare(cop::_gt, F(-INFINITY)));
+    EXPECT_TRUE(opl::ops::equals(I(INT_MIN64), F(-9223372036854775808.0)));
+    EXPECT_TRUE(opl::ops::compare(I(INT_MAX64), cop::_lt, F(9223372036854775808.0)));
+    EXPECT_TRUE(opl::ops::compare(I(INT_MAX64), cop::_gt, F(-1e30)));
+    EXPECT_TRUE(opl::ops::compare(I(INT_MAX64), cop::_lt, F(INFINITY)));
+    EXPECT_TRUE(opl::ops::compare(I(INT_MIN64), cop::_gt, F(-INFINITY)));
     // NaN is unordered with everything.
     for (cop op : { cop::_lt, cop::_le, cop::_gt, cop::_ge }) {
-        EXPECT_FALSE(I(1)->compare(op, F(NAN)));
+        EXPECT_FALSE(opl::ops::compare(I(1), op, F(NAN)));
         EXPECT_FALSE(F(NAN)->compare(op, I(1)));
     }
-    EXPECT_FALSE(I(1)->equals(F(NAN)));
+    EXPECT_FALSE(opl::ops::equals(I(1), F(NAN)));
 }
 
 // ---- fixed ----
@@ -372,15 +379,15 @@ TEST_F(oplObjectTest, boolean_is_a_pair_of_shared_instances) {
 
 TEST_F(oplObjectTest, boolean_is_not_a_number) {
     opl::object* t = opl::boolean::get(true);
-    EXPECT_TRUE(t->equals(opl::boolean::get(true)));
-    EXPECT_FALSE(t->equals(opl::boolean::get(false)));
-    EXPECT_FALSE(t->equals(I(1)));
-    EXPECT_FALSE(I(1)->equals(t));
-    EXPECT_TRUE(t->eql(opl::boolean::get(true)));
-    EXPECT_NE(t->hash(), opl::boolean::get(false)->hash());
+    EXPECT_TRUE(opl::ops::equals(t, opl::boolean::get(true)));
+    EXPECT_FALSE(opl::ops::equals(t, opl::boolean::get(false)));
+    EXPECT_FALSE(opl::ops::equals(t, I(1)));
+    EXPECT_FALSE(opl::ops::equals(I(1), t));
+    EXPECT_TRUE(opl::ops::eql(t, opl::boolean::get(true)));
+    EXPECT_NE(opl::ops::hash(t), opl::ops::hash(opl::boolean::get(false)));
     EXPECT_EQ(bin_error(t, bop::_add, I(1)), "unsupported operand types for +: 'boolean' and 'integer'");
-    EXPECT_EQ(fails([&] { t->unary(vm, uop::_neg); }), "bad operand type for unary -: 'boolean'");
-    EXPECT_EQ(fails([&] { t->compare(cop::_lt, opl::boolean::get(false)); }),
+    EXPECT_EQ(fails([&] { opl::ops::unary(vm, uop::_neg, t); }), "bad operand type for unary -: 'boolean'");
+    EXPECT_EQ(fails([&] { opl::ops::compare(t, cop::_lt, opl::boolean::get(false)); }),
               "'<' is not supported between 'boolean' and 'boolean'");
 }
 
@@ -446,9 +453,9 @@ TEST_F(oplObjectTest, string_plus_assign_appends_in_place) {
 }
 
 TEST_F(oplObjectTest, other_compound_assignments_use_the_plain_operator) {
-    opl::object* r = I(5)->assign_op(vm, bop::_add, I(2));
+    opl::object* r = opl::ops::assign_op(vm, I(5), bop::_add, I(2));
     EXPECT_EQ(show(r), "integer 7");
-    EXPECT_EQ(show(F(1.5)->assign_op(vm, bop::_mul, I(2))), "fixed 3.0");
+    EXPECT_EQ(show(opl::ops::assign_op(vm, F(1.5), bop::_mul, I(2))), "fixed 3.0");
 }
 
 TEST_F(oplObjectTest, string_index) {
@@ -769,14 +776,14 @@ TEST_F(oplObjectTest, dict_many_entries) {
     for (const auto& kv : model) {
         opl::object* v = d->get(I(kv.first));
         ASSERT_NE(v, nullptr) << kv.first;
-        EXPECT_EQ(static_cast<opl::integer*>(v)->value(), kv.second);
+        EXPECT_EQ(int_of(v), kv.second);
     }
     // Reading by position sees every entry exactly once.
     std::map<int64_t, int64_t> seen;
     opl::object* key = nullptr;
     opl::object* value = nullptr;
     for (size_t i = 0; d->get_entry(key, value, i); ++i) {
-        seen[static_cast<opl::integer*>(key)->value()] = static_cast<opl::integer*>(value)->value();
+        seen[int_of(key)] = int_of(value);
     }
     EXPECT_EQ(seen, model);
     // Remove everything, then use it again.
@@ -854,7 +861,7 @@ TEST_F(oplObjectTest, function_keeps_a_copy_of_its_cells) {
     EXPECT_EQ(f->get_cell(1), c2);
     EXPECT_EQ(f->get_cell(2), nullptr);
     EXPECT_EQ(show(f), "function <function f>");
-    EXPECT_TRUE(f->truthy());
+    EXPECT_TRUE(opl::ops::truthy(f));
     opl::function* g = vm.heap().make<opl::function>(body, nullptr, 0);
     EXPECT_EQ(g->cell_count(), 0u);
     EXPECT_EQ(g->get_cell(0), nullptr);
@@ -884,9 +891,9 @@ namespace {
     opl::object* native_sum(opl::vm& m, opl::object** args, size_t argc) {
         int64_t total = 0;
         for (size_t i = 0; i < argc; ++i) {
-            total += static_cast<opl::integer*>(args[i])->value();
+            total += int_of(args[i]);
         }
-        return m.heap().make<opl::integer>(total);
+        return m.heap().make_integer(total);
     }
     opl::object* native_nothing(opl::vm&, opl::object**, size_t) {
         return nullptr;
@@ -906,11 +913,11 @@ TEST_F(oplObjectTest, native_function_calls_the_c_function) {
 
 TEST_F(oplObjectTest, unsupported_operations_name_the_type) {
     opl::object* i = I(1);
-    EXPECT_EQ(fails([&] { i->call(vm, nullptr, 0); }), "'integer' object is not callable");
-    EXPECT_EQ(fails([&] { i->call_method(vm, "x", nullptr, 0); }), "'integer' object has no method 'x'");
-    EXPECT_EQ(fails([&] { i->get_index(vm, I(0)); }), "'integer' object is not subscriptable");
-    EXPECT_EQ(fails([&] { i->set_index(vm, I(0), I(0)); }), "'integer' object does not support item assignment");
-    EXPECT_EQ(fails([&] { opl::null::get()->get_index(vm, I(0)); }), "'null' object is not subscriptable");
+    EXPECT_EQ(fails([&] { opl::ops::call(vm, i, nullptr, 0); }), "'integer' object is not callable");
+    EXPECT_EQ(fails([&] { opl::ops::call_method(vm, i, "x", nullptr, 0); }), "'integer' object has no method 'x'");
+    EXPECT_EQ(fails([&] { opl::ops::get_index(vm, i, I(0)); }), "'integer' object is not subscriptable");
+    EXPECT_EQ(fails([&] { opl::ops::set_index(vm, i, I(0), I(0)); }), "'integer' object does not support item assignment");
+    EXPECT_EQ(fails([&] { opl::ops::get_index(vm, opl::null::get(), I(0)); }), "'null' object is not subscriptable");
     // An object with no text of its own prints its type.
     EXPECT_EQ(text(C()), "<cell>");
 }
@@ -925,15 +932,15 @@ TEST_F(oplObjectTest, runtime_error_cuts_a_long_message) {
 // ---- collector ----
 
 TEST_F(oplObjectTest, gc_frees_what_cannot_be_reached) {
-    opl::object* keep = I(1);
-    I(2);
+    opl::object* keep = F(1.5);
+    F(2.5);
     S("garbage");
     D();
     EXPECT_EQ(vm.heap().count(), 4u);
     opl::object* roots[] = { keep };
     vm.heap().collect(roots, 1);
     EXPECT_EQ(vm.heap().count(), 1u);
-    EXPECT_EQ(show(keep), "integer 1");
+    EXPECT_EQ(show(keep), "fixed 1.5");
     vm.heap().collect(nullptr, 0);
     EXPECT_EQ(vm.heap().count(), 0u);
 }
@@ -996,10 +1003,11 @@ TEST_F(oplObjectTest, gc_keeps_a_cycle_that_is_reachable) {
 }
 
 TEST_F(oplObjectTest, gc_ignores_null_and_shared_objects) {
-    opl::object* keep = I(1);
-    opl::object* roots[] = { nullptr, opl::boolean::get(true), opl::null::get(), keep, opl::boolean::get(true) };
-    vm.heap().collect(roots, 5);
-    vm.heap().collect(roots, 5);
+    opl::object* keep = F(1.5);
+    opl::object* held = I(7);       // in the pointer: not an object to collect
+    opl::object* roots[] = { nullptr, opl::boolean::get(true), opl::null::get(), keep, opl::boolean::get(true), held };
+    vm.heap().collect(roots, 6);
+    vm.heap().collect(roots, 6);
     EXPECT_EQ(vm.heap().count(), 1u);
     // They are still usable.
     EXPECT_EQ(show(opl::boolean::get(true)), "boolean true");
@@ -1009,7 +1017,7 @@ TEST_F(oplObjectTest, gc_ignores_null_and_shared_objects) {
 TEST_F(oplObjectTest, gc_can_be_asked_when_to_run) {
     EXPECT_FALSE(vm.heap().should_collect());
     for (int i = 0; i < 1024; ++i) {
-        I(i);
+        F(i);
     }
     EXPECT_TRUE(vm.heap().should_collect());
     vm.heap().collect(nullptr, 0);
@@ -1058,13 +1066,13 @@ TEST_F(oplClassTest, a_class_is_a_value_with_a_name_that_cannot_be_called) {
     EXPECT_EQ(show(a), "class <class A>");
     EXPECT_STREQ(a->name(), "A");
     EXPECT_EQ(a->base(), nullptr);
-    EXPECT_TRUE(a->truthy());
+    EXPECT_TRUE(opl::ops::truthy(a));
     EXPECT_EQ(a->field_count(), 0u);
     EXPECT_EQ(fails([&] { a->call(vm, nullptr, 0); }), "class 'A' must be created with 'new'");
     // The default of an object that has no operators.
     EXPECT_EQ(bin_error(a, bop::_add, I(1)), "unsupported operand types for +: 'class' and 'integer'");
-    EXPECT_TRUE(a->equals(a));
-    EXPECT_FALSE(a->equals(make_class("A")));
+    EXPECT_TRUE(opl::ops::equals(a, a));
+    EXPECT_FALSE(opl::ops::equals(a, make_class("A")));
 }
 
 TEST_F(oplClassTest, an_instance_has_a_slot_for_every_field_of_its_class_and_of_its_bases) {
@@ -1085,7 +1093,7 @@ TEST_F(oplClassTest, an_instance_has_a_slot_for_every_field_of_its_class_and_of_
     opl::instance* o = vm.heap().make<opl::instance>(b);
     EXPECT_EQ(show(o), "B <B object>");
     EXPECT_EQ(o->cls(), b);
-    EXPECT_TRUE(o->truthy());
+    EXPECT_TRUE(opl::ops::truthy(o));
     // A field is null until it is assigned, and each instance has its own.
     EXPECT_EQ(show(o->get_attr(vm, "x")), "null null");
     o->set_attr(vm, "x", I(5));
@@ -1099,8 +1107,8 @@ TEST_F(oplClassTest, an_instance_has_a_slot_for_every_field_of_its_class_and_of_
     EXPECT_EQ(fails([&] { base_object->get_attr(vm, "y"); }), "'A' object has no attribute 'y'");
     EXPECT_EQ(fails([&] { base_object->set_attr(vm, "y", I(1)); }), "'A' object has no attribute 'y'");
     // Compared by identity, so an instance can be a key.
-    EXPECT_TRUE(o->equals(o));
-    EXPECT_FALSE(o->equals(other));
+    EXPECT_TRUE(opl::ops::equals(o, o));
+    EXPECT_FALSE(opl::ops::equals(o, other));
     opl::dict* d = D();
     d->set_index(vm, o, I(1));
     d->set_index(vm, other, I(2));
@@ -1208,8 +1216,8 @@ TEST_F(oplClassTest, looking_up_a_method_tells_what_the_name_is) {
     EXPECT_EQ(o->find_method(vm, "m"), m);
     EXPECT_EQ(fails([&] { o->find_method(vm, "f"); }), "'f' is a field, not a method");
     EXPECT_EQ(fails([&] { o->find_method(vm, "zzz"); }), "class 'A' has no method 'zzz'");
-    EXPECT_EQ(I(1)->find_method(vm, "m"), nullptr);
-    EXPECT_EQ(S("x")->find_method(vm, "size"), nullptr);
+    EXPECT_EQ(opl::ops::find_method(vm, I(1), "m"), nullptr);
+    EXPECT_EQ(opl::ops::find_method(vm, S("x"), "size"), nullptr);
 }
 
 TEST_F(oplClassTest, the_constructor_is_the_method_init) {
@@ -1295,7 +1303,7 @@ TEST_F(oplClassTest, the_collector_follows_a_class_its_methods_and_its_instances
     vm.heap().collect(roots, 1);
     // The instance holds the class, the class its base, the methods and the static value, and a method its class.
     EXPECT_EQ(vm.heap().count(), before);
-    opl::instance* o = dynamic_cast<opl::instance*>(roots[0]);
+    opl::instance* o = opl::object_cast<opl::instance>(roots[0]);
     ASSERT_NE(o, nullptr);
     EXPECT_EQ(show(o->get_attr(vm, "x")), "string held by a field");
     EXPECT_EQ(show(o->cls()->base()->get_attr(vm, "n")), "string static");
@@ -1349,4 +1357,45 @@ TEST_F(oplClassTest, a_member_is_found_by_its_text_and_not_by_the_address_of_the
     EXPECT_EQ(a->find(name), nullptr);
     std::strcpy(name, "first");
     EXPECT_EQ(a->find(name), first);
+}
+
+// ---- integers held in the pointer ----
+
+TEST_F(oplObjectTest, a_small_integer_takes_no_object) {
+    const size_t before = vm.heap().count();
+    for (const int64_t v : { int64_t(0), int64_t(-1), int64_t(1024), int64_t(opl::ops::SMALL_MAX), int64_t(opl::ops::SMALL_MIN) }) {
+        opl::object* o = I(v);
+        EXPECT_TRUE(opl::ops::is_small(o)) << v;
+        EXPECT_EQ(int_of(o), v);
+        EXPECT_EQ(show(o), "integer " + std::to_string(v));
+    }
+    EXPECT_EQ(vm.heap().count(), before + 5);       // the five strings of show()
+}
+
+TEST_F(oplObjectTest, an_integer_that_does_not_fit_is_an_object) {
+    if (sizeof(void*) < 8) {
+        GTEST_SKIP();
+    }
+    const int64_t over = int64_t(opl::ops::SMALL_MAX) + 1;
+    opl::object* big = I(over);
+    EXPECT_FALSE(opl::ops::is_small(big));
+    EXPECT_EQ(int_of(big), over);
+    // Arithmetic goes from one kind to the other and back.
+    opl::object* down = opl::ops::binary(vm, big, bop::_sub, I(1));
+    EXPECT_TRUE(opl::ops::is_small(down));
+    EXPECT_FALSE(opl::ops::is_small(opl::ops::binary(vm, down, bop::_add, I(1))));
+    EXPECT_TRUE(opl::ops::equals(opl::ops::binary(vm, down, bop::_add, I(1)), big));
+    EXPECT_TRUE(opl::ops::compare(down, opl::compare_op::_lt, big));
+    EXPECT_TRUE(opl::ops::eql(big, I(over)));
+    EXPECT_EQ(opl::ops::hash(big), opl::ops::hash(I(over)));
+}
+
+TEST_F(oplObjectTest, a_small_integer_in_an_object_equals_one_in_a_pointer) {
+    opl::object* boxed = vm.heap().make<opl::integer>(5);
+    opl::dict* d = D();
+    d->set_index(vm, I(5), S("five"));
+    EXPECT_EQ(text(d->get_index(vm, boxed)), "five");
+    EXPECT_TRUE(opl::ops::equals(boxed, I(5)));
+    EXPECT_TRUE(opl::ops::equals(I(5), boxed));
+    EXPECT_EQ(int_of(opl::ops::binary(vm, I(1), bop::_add, boxed)), 6);
 }
