@@ -3,6 +3,7 @@
  * @brief Implementation of the instance type.
  */
 
+#include <cstring>
 #include <opl/object/instance.h>
 #include <opl/object/class_object.h>
 #include <opl/object/function.h>
@@ -39,6 +40,10 @@ namespace opl {
         return m.heap().make<string>(text.data(), text.size());
     }
     function* instance::find_method(vm& m, const char* name) {
+        // Every object has to_s(), unless its class declares the name itself.
+        if (std::strcmp(name, "to_s") == 0 && !klass->find(name)) {
+            return nullptr;
+        }
         return klass->lookup_method(name, m.running_class(), true);
     }
     object* instance::get_attr(vm& m, const char* name) {

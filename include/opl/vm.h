@@ -42,12 +42,16 @@ namespace opl {
      *   input() input(prompt)  writes the prompt, if any, to the output and
      *             returns the next line of the input as a string, without the
      *             "\n" or "\r\n" at its end, or null at the end of the input
-     *   str(v)    the text of v, as print writes it, as a new string
-     *   int(v)    an integer from an integer, from a fixed (rounded toward
-     *             zero) or from a string of decimal digits with a sign
-     *   fixed(v)  a fixed from a fixed, an integer or a string
-     * int and fixed allow white space around the number in a string. Anything
-     * that they cannot convert, or that does not fit, is a runtime error.
+     *
+     * Values are converted with methods, as in Ruby:
+     *   v.to_s()  the text of v, as print writes it; "" for null. A string
+     *             gives itself. A class may define its own to_s.
+     *   v.to_i()  an integer, for an integer, a fixed (rounded toward zero), a
+     *             string and null (0)
+     *   v.to_f()  a fixed, for the same types
+     * A string is read as far as it looks like a number, after white space:
+     * "12abc".to_i() is 12 and "abc".to_i() is 0. "_" may separate digits.
+     * to_i fails on nan, inf and a number that does not fit.
      */
     class OPL_EXPORT vm final {
     public:

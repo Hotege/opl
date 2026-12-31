@@ -139,7 +139,11 @@ namespace opl {
     object* object::call(vm&, object**, size_t) {
         tools::fail("'%s' object is not callable", type_name());
     }
-    object* object::call_method(vm&, const char* name, object**, size_t) {
+    object* object::call_method(vm& m, const char* name, object**, size_t argc) {
+        // to_s, to_i and to_f are not overridden by the types: they all end up here.
+        if (object* converted = tools::convert(m, this, name, argc)) {
+            return converted;
+        }
         tools::fail("'%s' object has no method '%s'", type_name(), name);
     }
     function* object::find_method(vm&, const char*) {

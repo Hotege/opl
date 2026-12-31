@@ -130,6 +130,22 @@ namespace opl {
         //   fraction       . digits            optional; may have no digits, as in 1.
         //   exponent       (e|E) [+|-] digits  optional; needs a digit once e/E appears
         //
+        // Whether a name starts at pos, as in 1.to_s(). An exponent does not count:
+        // 1.e5 is one number.
+        static bool starts_name(const _lexer* lex, size_t pos) {
+            const size_t N = lex->source.size();
+            if (pos >= N) {
+                return false;
+            }
+            const char ch = lex->source[pos];
+            if ((ch == 'e' || ch == 'E') && pos + 1 < N) {
+                const char next = lex->source[pos + 1];
+                if (next == '+' || next == '-' || check_digit(next)) {
+                    return false;
+                }
+            }
+            return ch == '_' || std::isalpha(static_cast<unsigned char>(ch)) != 0;
+        }
         // A leading sign is not part of the number: -1 is _sub followed by _number.
         // The character after the number is not checked: 123abc splits into
         // 123 and abc, with no error.
@@ -143,7 +159,8 @@ namespace opl {
             }
             // Fractional part.
             if (lex->pos < N &&
-                lex->source[lex->pos] == '.') {
+                lex->source[lex->pos] == '.' &&
+                !starts_name(lex, lex->pos + 1)) {
                 lex->pos++;
                 while (lex->pos < N &&
                     check_digit(lex->source[lex->pos])) {
