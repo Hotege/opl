@@ -37,11 +37,28 @@ namespace opl {
      *
      * A native function print is defined in every vm. It writes its arguments
      * separated by a space, and a new line, to the output of the vm.
+     *
+     * These are defined too:
+     *   input() input(prompt)  writes the prompt, if any, to the output and
+     *             returns the next line of the input as a string, without the
+     *             "\n" or "\r\n" at its end, or null at the end of the input
+     *   str(v)    the text of v, as print writes it, as a new string
+     *   int(v)    an integer from an integer, from a fixed (rounded toward
+     *             zero) or from a string of decimal digits with a sign
+     *   fixed(v)  a fixed from a fixed, an integer or a string
+     * int and fixed allow white space around the number in a string. Anything
+     * that they cannot convert, or that does not fit, is a runtime error.
      */
     class OPL_EXPORT vm final {
     public:
         /** @brief Receives the text that the program prints. */
         using output_callback = void (*)(const char* text, size_t size, void* user);
+
+        /**
+         * @brief Gives input() its bytes: returns the next one (0 to 255), or a
+         *        negative number at the end of the input.
+         */
+        using input_callback = int (*)(void* user);
 
         vm();
         ~vm();
@@ -67,6 +84,17 @@ namespace opl {
         void set_output(output_callback fn, void* user);
         /** @brief Writes text to the output of the vm. */
         void write(const char* text, size_t size);
+
+        // ---- Input ----
+        /**
+         * @brief Sets where input reads from.
+         * @param fn   The function that gives the bytes, or nullptr for the
+         *             standard input (the default).
+         * @param user Passed to fn as it is.
+         */
+        void set_input(input_callback fn, void* user);
+        /** @brief The next byte of the input, or a negative number at its end. */
+        int read();
 
         // ---- Running ----
         /**

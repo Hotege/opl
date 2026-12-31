@@ -34,7 +34,7 @@ namespace opl {
                 { "size", builtin_method::_size }, { "append", builtin_method::_append },
                 { "insert", builtin_method::_insert }, { "pop", builtin_method::_pop },
                 { "remove", builtin_method::_remove }, { "has", builtin_method::_has },
-                { "clear", builtin_method::_clear },
+                { "clear", builtin_method::_clear }, { "keys", builtin_method::_keys },
             };
             for (const auto& entry : TABLE) {
                 if (std::strcmp(name, entry.name) == 0) {
