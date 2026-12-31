@@ -74,6 +74,8 @@ namespace opl {
             { "ASSIGN_CONST",           4,  0 },
             { "COMPARE_CONST",          4,  0 },
             { "UPDATE_LOCAL",           6,  0 },
+            { "FOR_PREP",               1,  0 },
+            { "FOR_NEXT",               7, +1 },
         };
         static_assert(sizeof(TABLE) / sizeof(TABLE[0]) == static_cast<size_t>(opcode::_count),
             "TABLE must have one row per opcode");

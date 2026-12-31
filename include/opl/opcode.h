@@ -115,6 +115,13 @@ namespace opl {
         _update_local,      // u16 slot, u8 binary_op, u16 k    (nothing)
                             //                                 slot = slot.assign_op(op, k)
 
+        // ---- for loops ----
+        _for_prep,          //                    x -> seq         what to go over: a list or a string
+                            //                                 itself, the keys of a dict
+        _for_next,          // u16 slot, u32 target  -> item   the slot holds seq and the next one the
+                            //                                 position. Pushes the next item, or
+                            //                                 jumps (and pushes nothing) at the end
+
         _count,             // number of opcodes, not an instruction
     };
 

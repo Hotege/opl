@@ -136,6 +136,11 @@ namespace {
                     return who + "a slot is out of range at instruction " + std::to_string(i);
                 }
                 break;
+            case opcode::_for_next:
+                if (opl::read_u16(p + 1) + 1u >= c->local_count()) {
+                    return who + "a slot is out of range at instruction " + std::to_string(i);
+                }
+                break;
             case opcode::_load_global:
             case opcode::_store_global:
             case opcode::_get_attr:
@@ -197,6 +202,10 @@ namespace {
                 break;
             case opcode::_jump:
                 reach(index_of(opl::read_u32(p + 1)), d, problem);
+                break;
+            case opcode::_for_next:
+                reach(index_of(opl::read_u32(p + 3)), d, problem);
+                reach(static_cast<long>(i) + 1, after, problem);
                 break;
             case opcode::_jump_if_false:
             case opcode::_jump_if_true:

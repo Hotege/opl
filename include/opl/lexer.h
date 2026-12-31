@@ -60,6 +60,8 @@ namespace opl {
             _while,         // while     loop
             _continue,      // continue  skip to the next iteration
             _break,         // break     leave the loop
+            _for,           // for       loop over the items of a list, dict or string
+            _in,            // in        names what a for loop goes over
             _function,      // function  function definition
             _return,        // return    return from a function
             _end,           // end       end of a block

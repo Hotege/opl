@@ -35,6 +35,15 @@ namespace opl {
      * Methods:
      *   s.size()    the number of bytes, as an integer
      *   s.clear()   removes all bytes, in place
+     * These leave s alone. Their results are new objects.
+     *   s.index(t) s.index(t, from)   where t is first found, or null
+     *   s.has(t) s.start_with(t) s.end_with(t)     booleans
+     *   s.slice(i) s.slice(i, n)      one byte or up to n, or null; a negative
+     *                                 i counts from the end
+     *   s.split() s.split(sep)        a list; at white space without sep
+     *   s.strip()                     without the white space at both ends
+     *   s.upcase() s.downcase()       ASCII letters only
+     *   s.gsub(old, new)              every old replaced by new
      */
     class OPL_EXPORT string final : public object {
     public:

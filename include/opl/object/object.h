@@ -97,6 +97,8 @@ namespace opl {
     /** @brief The methods of the builtin types, so that the vm need not compare names. */
     enum class builtin_method : uint8_t {
         _none = 0, _size, _append, _insert, _pop, _remove, _has, _clear, _keys,
+        _index, _slice, _split, _strip, _upcase, _downcase, _start_with, _end_with, _gsub,
+        _join, _sort, _reverse,
     };
 
     enum class object_type : uint8_t {

@@ -23,6 +23,13 @@ namespace opl {
          */
         object* convert(vm& m, object* self, const char* name, size_t argc);
 
+        /**
+         * @brief The part that slice(start) or slice(start, length) takes of
+         *        size items, as Ruby does: a negative start counts from the end.
+         * @return false if slice gives null.
+         */
+        bool slice_range(object* const* args, size_t argc, size_t size, size_t& start, size_t& length);
+
         /** @brief Throws runtime_error with a printf style message. */
         [[noreturn]] void fail(const char* format, ...);
 

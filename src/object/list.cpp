@@ -4,6 +4,7 @@
  */
 
 #include <opl/object/list.h>
+#include <opl/object/fixed.h>
 #include <opl/object/boolean.h>
 #include <opl/object/integer.h>
 #include <opl/object/null.h>
@@ -11,6 +12,11 @@
 #include <opl/vm.h>
 
 #include "util.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
 
 #include <algorithm>
 #include <new>
@@ -105,6 +111,23 @@ namespace opl {
             }
             return static_cast<size_t>(v);
         }
+    }
+
+    object* list::new_list(vm& m, const std::vector<object*>& items) {
+        list* result = m.heap().make<list>();
+        result->assign(items.data(), items.size());
+        m.heap().account(items.size() * sizeof(object*));
+        return result;
+    }
+    // a + b: a new list with the items of both.
+    object* list::binary(vm& m, binary_op op, object* rhs) {
+        const list* other = object_cast<list>(rhs);
+        if (op != binary_op::_add || !other) {
+            return object::binary(m, op, rhs);
+        }
+        std::vector<object*> items(impl->begin(), impl->end());
+        items.insert(items.end(), other->impl->begin(), other->impl->end());
+        return new_list(m, items);
     }
 
     list::list() : object(object_type::_list), impl(new (room) _list()) {
@@ -227,6 +250,88 @@ namespace opl {
             check_arguments(name, argc, 0);
             impl->clear();
             return null::get();
+        }
+        case builtin_method::_index: {
+            check_arguments(name, argc, 1);
+            for (size_t i = 0; i < impl->size(); ++i) {
+                if (ops::equals((*impl)[i], args[0])) {
+                    return m.heap().make_integer(static_cast<int64_t>(i));
+                }
+            }
+            return null::get();
+        }
+        case builtin_method::_slice: {
+            size_t start = 0, length = 0;
+            if (!tools::slice_range(args, argc, size(), start, length)) {
+                return null::get();
+            }
+            if (argc == 1) {
+                return (*impl)[start];
+            }
+            list* part = m.heap().make<list>();
+            part->assign(impl->begin() + start, length);
+            m.heap().account(length * sizeof(object*));
+            return part;
+        }
+        case builtin_method::_join: {
+            if (argc > 1) {
+                tools::fail("join() takes at most 1 argument but %zu were given", argc);
+            }
+            const string* separator = argc == 1 ? object_cast<string>(args[0]) : nullptr;
+            if (argc == 1 && !separator) {
+                tools::fail("join() takes a string");
+            }
+            tools::depth_guard guard("joining a list");
+            std::string text;
+            for (size_t i = 0; i < impl->size(); ++i) {
+                object* item = (*impl)[i];
+                if (i != 0 && separator) {
+                    text.append(separator->data(), separator->size());
+                }
+                // A list in the list is joined too, and null adds nothing.
+                const string* piece = nullptr;
+                if (list* inner = object_cast<list>(item)) {
+                    piece = object_cast<string>(inner->call_builtin(m, method, name, args, argc));
+                } else if (ops::type(item) != object_type::_null) {
+                    piece = object_cast<string>(item);
+                    if (!piece) {
+                        piece = ops::to_string(m, item);
+                    }
+                }
+                if (piece) {
+                    text.append(piece->data(), piece->size());
+                }
+            }
+            return m.heap().make<string>(text.data(), text.size());
+        }
+        case builtin_method::_sort: {
+            check_arguments(name, argc, 0);
+            std::vector<object*> items(impl->begin(), impl->end());
+            size_t strings = 0;
+            for (const object* item : items) {
+                const object_type type = ops::type(item);
+                const fixed* f = object_cast<fixed>(item);
+                if (type == object_type::_string) {
+                    ++strings;
+                } else if (type != object_type::_integer && type != object_type::_fixed) {
+                    tools::fail("sort() cannot order '%s' objects", ops::type_name(item));
+                } else if (f && std::isnan(f->value())) {
+                    tools::fail("sort() cannot order nan");
+                }
+            }
+            if (strings != 0 && strings != items.size()) {
+                tools::fail("sort() cannot order strings and numbers together");
+            }
+            std::stable_sort(items.begin(), items.end(), [](const object* a, const object* b) {
+                return ops::compare(a, compare_op::_lt, b);
+            });
+            return new_list(m, items);
+        }
+        case builtin_method::_reverse: {
+            check_arguments(name, argc, 0);
+            std::vector<object*> items(impl->begin(), impl->end());
+            std::reverse(items.begin(), items.end());
+            return new_list(m, items);
         }
         default:
             break;
