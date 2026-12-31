@@ -17,6 +17,12 @@ namespace opl {
         /** @brief The builtin method with this name, or _none. */
         builtin_method builtin_of(const char* name);
 
+        /**
+         * @brief The result of self.to_s(), to_i() or to_f(), or nullptr if
+         *        name is none of these or self does not have it.
+         */
+        object* convert(vm& m, object* self, const char* name, size_t argc);
+
         /** @brief Throws runtime_error with a printf style message. */
         [[noreturn]] void fail(const char* format, ...);
 

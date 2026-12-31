@@ -45,41 +45,35 @@ namespace {
     }
 }
 
-TEST(builtins, str) {
-    EXPECT_EQ(run("print(\"n=\" + str(1) + str(2.5) + str(true) + str(null))"), "n=12.5truenull\n");
-    EXPECT_EQ(run("a = \"x\"\nb = str(a)\nb += \"y\"\nprint(a, b)"), "x xy\n");
+TEST(builtins, to_s) {
+    EXPECT_EQ(run("print(\"n=\" + 1.to_s() + 2.5.to_s() + true.to_s() + [1].to_s() + {}.to_s())"), "n=12.5true[1]{}\n");
+    EXPECT_EQ(run("print(null.to_s().size())\na = \"x\"\nb = a.to_s()\nb += \"y\"\nprint(a)"), "0\nxy\n");
+    EXPECT_EQ(run("class A\nend\nclass B\npublic:\nfunction to_s()\nreturn \"mine\"\nend\nend\n"
+        "print(new A().to_s(), new B().to_s())"), "<A object> mine\n");
+    EXPECT_EQ(run("1.to_s(2)"), "error: to_s() takes 0 argument(s) but 1 were given");
 }
 
-TEST(builtins, int_converts) {
-    EXPECT_EQ(run("print(int(7.9), int(-7.9), int(5), int(\" -12\\n\"), int(\"+3\"), int(\"010\"))"),
-        "7 -7 5 -12 3 10\n");
-    EXPECT_EQ(run("print(int(\"9223372036854775807\"), int(\"-9223372036854775808\"))"),
-        "9223372036854775807 -9223372036854775808\n");
-}
-
-TEST(builtins, int_rejects) {
-    for (const char* arg : { "\"\"", "\"  \"", "\"abc\"", "\"1.5\"", "\"0x10\"", "\"1 2\"", "\"1\\0\"",
-            "\"9223372036854775808\"", "1e19", "fixed(\"nan\")", "fixed(\"inf\")", "true", "null", "[1]" }) {
-        const std::string out = run(std::string("int(") + arg + ")");
-        EXPECT_EQ(out.rfind("error: int() cannot convert", 0), 0u) << arg << " gave " << out;
+TEST(builtins, to_i) {
+    EXPECT_EQ(run("x = -7.9\nprint(7.9.to_i(), x.to_i(), 5.to_i(), null.to_i())"), "7 -7 5 0\n");
+    EXPECT_EQ(run("print(\" -12\\n\".to_i(), \"+3\".to_i(), \"010\".to_i(), \"1_000\".to_i(), \"12abc\".to_i(), "
+        "\"1.9\".to_i(), \"abc\".to_i(), \"\".to_i(), \"1__0\".to_i())"), "-12 3 10 1000 12 1 0 0 1\n");
+    for (const char* source : { "\"9223372036854775808\".to_i()", "1e19.to_i()", "\"nan\".to_f().to_i()\nx = 1e400\nx.to_i()" }) {
+        EXPECT_EQ(run(source).find("error: to_i() cannot convert") == std::string::npos, false) << source;
     }
-    EXPECT_EQ(run("int()"), "error: int() takes 1 argument(s) but 0 were given");
+    EXPECT_EQ(run("true.to_i()"), "error: 'boolean' object has no method 'to_i'");
 }
 
-TEST(builtins, fixed) {
-    EXPECT_EQ(run("print(fixed(1), fixed(2.5), fixed(\" 3.14 \"), fixed(\"1e3\"), fixed(\"-inf\"))"),
-        "1.0 2.5 3.14 1000.0 -inf\n");
-    for (const char* arg : { "\"\"", "\"1.2.3\"", "\"0x10\"", "false", "{}" }) {
-        const std::string out = run(std::string("fixed(") + arg + ")");
-        EXPECT_EQ(out.rfind("error: fixed() cannot convert", 0), 0u) << arg << " gave " << out;
-    }
+TEST(builtins, to_f) {
+    EXPECT_EQ(run("print(1.to_f(), 2.5.to_f(), \" 3.14x\".to_f(), \"1e3\".to_f(), \"1.\".to_f(), \"inf\".to_f(), "
+        "\"0x10\".to_f(), null.to_f())"), "1.0 2.5 3.14 1000.0 1.0 0.0 0.0 0.0\n");
+    EXPECT_EQ(run("print(1.e2, 1.)"), "100.0 1.0\n");
 }
 
 TEST(builtins, input) {
     EXPECT_EQ(run("print(input(\"name? \"))\nprint(input())\nprint(input().size())\nprint(input(), input())",
         "Ann\r\n\nabc\nlast"), "name? Ann\n\n3\nlast null\n");
     EXPECT_EQ(run("input(1, 2)"), "error: input() takes at most 1 argument but 2 were given");
-    EXPECT_EQ(run("n = 0\nline = input()\nwhile line != null\n  n += int(line)\n  line = input()\nend\nprint(n)",
+    EXPECT_EQ(run("n = 0\nline = input()\nwhile line != null\n  n += line.to_i()\n  line = input()\nend\nprint(n)",
         "1\n2\n39\n"), "42\n");
 }
 

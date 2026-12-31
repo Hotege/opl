@@ -1,6 +1,6 @@
 /**
  * @file builtins.h
- * @brief The global functions of every vm, besides print. Internal.
+ * @brief The global function input of every vm. Internal.
  */
 
 #ifndef _OPL_BUILTINS_
@@ -9,7 +9,7 @@
 #include <opl/vm.h>
 
 namespace opl {
-    /** @brief Defines input, str, int and fixed as globals of the vm. */
+    /** @brief Defines input as a global of the vm. */
     void define_builtins(vm& m);
 }
 
