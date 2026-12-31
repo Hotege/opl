@@ -15,6 +15,7 @@
 #include <opl/object/dict.h>
 #include <opl/object/boolean.h>
 #include <opl/object/integer.h>
+#include <opl/object/list.h>
 #include <opl/object/null.h>
 #include <opl/object/string.h>
 #include <opl/vm.h>
@@ -287,6 +288,18 @@ namespace opl {
             check_arguments(name, argc, 0);
             clear();
             return null::get();
+        }
+        case builtin_method::_keys: {
+            check_arguments(name, argc, 0);
+            list* keys = m.heap().make<list>();
+            for (const auto& e : impl->entries) {
+                if (e.key) {
+                    // A string can change, so the stored key is never handed out.
+                    const string* text = object_cast<string>(e.key);
+                    keys->append(text ? m.heap().make<string>(text->data(), text->size()) : e.key);
+                }
+            }
+            return keys;
         }
         default:
             break;

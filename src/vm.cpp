@@ -35,6 +35,7 @@
 #include <opl/object/null.h>
 #include <opl/object/string.h>
 
+#include "builtins.h"
 #include "object/util.h"
 
 #include <atomic>
@@ -113,6 +114,8 @@ namespace opl {
         std::unordered_set<const code*> required;   // the files that this run has started
         vm::output_callback out = nullptr;
         void* out_user = nullptr;
+        vm::input_callback in = nullptr;
+        void* in_user = nullptr;
         std::string error;
         size_t error_line = 0;
         std::vector<std::string> trace;         // the frames of the error being thrown
@@ -850,6 +853,7 @@ namespace opl {
         // nothing refers to it that the collector would have to follow.
         static native_function print_function("print", native_print);
         impl->globals["print"] = &print_function;
+        define_builtins(*this);
     }
     vm::~vm() {
         delete impl;
@@ -874,6 +878,18 @@ namespace opl {
         } else {
             std::fwrite(text, 1, size, stdout);
         }
+    }
+    void vm::set_input(input_callback fn, void* user) {
+        impl->in = fn;
+        impl->in_user = user;
+    }
+    int vm::read() {
+        if (impl->in) {
+            return impl->in(impl->in_user);
+        }
+        std::fflush(stdout);                            // so that a prompt is seen
+        const int c = std::getchar();
+        return c == EOF ? -1 : c;
     }
     bool vm::run(code* program) {
         _vm& v = *impl;

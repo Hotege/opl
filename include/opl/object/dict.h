@@ -33,6 +33,7 @@ namespace opl {
      *   d.has(k)    whether the key is there, as a boolean
      *   d.remove(k) removes the entry, and is a runtime error if it is not there
      *   d.clear()   removes all entries
+     *   d.keys()      a new list of the keys, in insertion order; strings are copies
      */
     class OPL_EXPORT dict final : public object {
     public:
