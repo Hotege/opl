@@ -132,6 +132,8 @@ namespace opl {
                 }
                 return text + "]";
             }
+            case opcode::_for_next:
+                return std::to_string(read_u16(ins + 1)) + " " + target(read_u32(ins + 3));
             case opcode::_jump:
             case opcode::_jump_if_false:
             case opcode::_jump_if_true:

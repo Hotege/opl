@@ -295,6 +295,8 @@ namespace opl {
                 return parse_if();
             case tt::_while:
                 return parse_while();
+            case tt::_for:
+                return parse_for();
             case tt::_function:
                 return parse_function();
             case tt::_class:
@@ -374,6 +376,24 @@ namespace opl {
             add(n, parse_block());
             loop_depth--;
             expect_end(keyword, "Expected 'end' to close 'while'");
+            return n;
+        }
+        // for NAME in expr block end
+        size_t parse_for() {
+            size_t keyword = advance();
+            size_t n = make(nt::_for, keyword);
+            if (peek().newline_before) {
+                fail("Expected a variable name on the same line as 'for'");
+            }
+            add(n, make(nt::_name, expect(tt::_identifier, "Expected a variable name after 'for'")));
+            if (peek().newline_before || !match(tt::_in)) {
+                fail("Expected 'in' after the variable of 'for'");
+            }
+            add(n, parse_condition());
+            loop_depth++;
+            add(n, parse_block());
+            loop_depth--;
+            expect_end(keyword, "Expected 'end' to close 'for'");
             return n;
         }
         size_t parse_function() {

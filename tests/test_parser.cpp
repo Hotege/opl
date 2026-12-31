@@ -52,6 +52,7 @@ namespace {
         case nt::_params:       return "(params" + kids + ")";
         case nt::_if:           return "(if" + kids + ")";
         case nt::_while:        return "(while" + kids + ")";
+        case nt::_for:          return "(for" + kids + ")";
         case nt::_break:        return "(break)";
         case nt::_continue:     return "(continue)";
         case nt::_return:       return "(return" + kids + ")";

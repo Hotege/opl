@@ -118,6 +118,9 @@ function total(n)
 end
 i += i
 print(total("y"), i)
+for v in [1, 2]
+    print(v)
+end
 )";
 
     class oplSerializerTest : public ::testing::Test {
@@ -276,7 +279,7 @@ print(total("y"), i)
         EXPECT_TRUE(has(error_of(bad), "checksum"));
         bad = good;
         bad[4] = 9;
-        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 3)"));
+        EXPECT_TRUE(has(error_of(bad), "unsupported bytecode version 9 (expected 4)"));
     }
 
     // Damage that the checksum does not catch must end in an error or in a

@@ -167,6 +167,9 @@ namespace opl {
             std::vector<binding> bindings;          // by node id
             std::vector<size_t> func_of_node;       // by id of a _function node
             std::map<size_t, code*> modules;        // by id of a _require node
+            // By id of a _for node: the first of its two hidden slots, which
+            // hold what it goes over and the position in it.
+            std::map<size_t, size_t> for_slots;
         public:
             scoper(const source& _s, compiler::require_handler _require, void* _user)
                 : s(_s), require(_require), require_user(_user) {
@@ -335,6 +338,9 @@ namespace opl {
                     analyze_expr(s.child_of(id, 0));
                     analyze_block(s.child_of(id, 1), true);
                     break;
+                case nt::_for:
+                    analyze_for(id);
+                    break;
                 case nt::_function:
                     analyze_function(id);
                     break;
@@ -358,6 +364,22 @@ namespace opl {
                 default:    // _break and _continue
                     break;
                 }
+            }
+            // The expression is worked out before the variable exists. The
+            // variable is assigned like with =, in the block of the loop, so
+            // the binding of the _for node is the store into it.
+            void analyze_for(size_t id) {
+                analyze_expr(s.child_of(id, 1));
+                if (funcs[cur].slot_count + 2 > MAX_ENTRIES) {
+                    fail("Too many variables in one function", s.pos_of(id));
+                }
+                for_slots[id] = funcs[cur].slot_count;
+                funcs[cur].slot_count += 2;
+                funcs[cur].scopes.emplace_back();
+                const size_t name = s.child_of(id, 0);
+                bindings[id] = resolve_store(s.text_of(s.node_of(name).token), s.pos_of(name));
+                analyze_block(s.child_of(id, 2), false);
+                funcs[cur].scopes.pop_back();
             }
             void analyze_function(size_t id) {
                 const parser::node n = s.node_of(id);
@@ -726,7 +748,7 @@ namespace opl {
                         if (s.node_of(s.child_of(id, 0)).type == nt::_name) {
                             var = sc.bindings[id].var;
                         }
-                    } else if (n.type == nt::_function || n.type == nt::_class) {
+                    } else if (n.type == nt::_function || n.type == nt::_class || n.type == nt::_for) {
                         var = sc.bindings[id].var;      // NONE for a method
                     } else if (n.type == nt::_call || n.type == nt::_new || n.type == nt::_super_call) {
                         calls = true;
@@ -1131,6 +1153,9 @@ namespace opl {
                 case nt::_while:
                     gen_while(id);
                     break;
+                case nt::_for:
+                    gen_for(id);
+                    break;
                 case nt::_function:
                     gen_function(id);
                     break;
@@ -1324,6 +1349,42 @@ namespace opl {
                     for (const size_t b : fr->loops.back().breaks) {
                         patch_jump(b);
                     }
+                }
+                fr->loops.pop_back();
+            }
+            //       expr; FOR_PREP; STORE_LOCAL seq; LOAD_CONST 0; STORE_LOCAL seq+1
+            //  top: FOR_NEXT seq exit; store the variable; body; JUMP top
+            // exit:
+            void gen_for(size_t id) {
+                const size_t pos = s.pos_of(id);
+                const size_t seq = sc.for_slots.at(id);
+                const binding& b = sc.bindings[id];
+                const std::string name = s.text_of(s.node_of(s.child_of(id, 0)).token);
+                gen_expr(s.child_of(id, 1));
+                mark(id);
+                emit(opcode::_for_prep, pos);
+                emit_u16(opcode::_store_local, seq, pos);
+                emit_u16(opcode::_load_const, integer_constant(0, pos), pos);
+                emit_u16(opcode::_store_local, seq + 1, pos);
+                forget_assigned(id);
+                const size_t top = fr->out->byte_count();
+                mark(id);
+                // u16 slot, u32 target
+                const size_t at = emit_bytes({ static_cast<uint8_t>(opcode::_for_next),
+                    static_cast<uint8_t>(seq & 0xff), static_cast<uint8_t>(seq >> 8), 0, 0, 0, 0 }, pos);
+                const facts at_exit = known;
+                begin_declaration(b, pos);
+                store_var(b, name, pos);
+                fr->loops.push_back({ top, {} });
+                gen_block(s.child_of(id, 2));
+                known = at_exit;
+                emit_jump_to(opcode::_jump, top, pos);
+                if (at != NONE) {
+                    write_target(at + 3, fr->out->byte_count());
+                    fr->reachable = true;
+                }
+                for (const size_t j : fr->loops.back().breaks) {
+                    patch_jump(j);
                 }
                 fr->loops.pop_back();
             }

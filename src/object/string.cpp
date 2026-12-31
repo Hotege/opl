@@ -4,7 +4,9 @@
  */
 
 #include <opl/object/string.h>
+#include <opl/object/boolean.h>
 #include <opl/object/integer.h>
+#include <opl/object/list.h>
 #include <opl/object/null.h>
 #include <opl/vm.h>
 
@@ -15,8 +17,30 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace opl {
+    namespace {
+        constexpr const char* SPACE = " \t\r\n\v\f";
+        constexpr size_t MAX_GSUB = size_t(1) << 30;
+
+        void check_count(const char* name, size_t argc, size_t expected) {
+            if (argc != expected) {
+                tools::fail("%s() takes %zu argument(s) but %zu were given", name, expected, argc);
+            }
+        }
+        std::string_view text_argument(const char* name, const object* o) {
+            const string* s = object_cast<string>(o);
+            if (!s) {
+                tools::fail("%s() takes a string", name);
+            }
+            return std::string_view(s->data(), s->size());
+        }
+        string* new_string(vm& m, std::string_view text) {
+            return m.heap().make<string>(text.data(), text.size());
+        }
+    }
+
     // Internal state of a string (the pimpl implementation class).
     class _string {
     public:
@@ -167,6 +191,136 @@ namespace opl {
             check_no_arguments(name, argc);
             impl->bytes.clear();
             return null::get();
+        }
+        case builtin_method::_index: {
+            if (argc != 1 && argc != 2) {
+                tools::fail("index() takes 1 or 2 arguments but %zu were given", argc);
+            }
+            const std::string_view text(data(), size());
+            const std::string_view part = text_argument(name, args[0]);
+            int64_t from = 0;
+            if (argc == 2 && !ops::to_integer(args[1], from)) {
+                tools::fail("index() takes an integer position");
+            }
+            if (from < 0) {
+                from += static_cast<int64_t>(size());
+            }
+            if (from < 0 || static_cast<uint64_t>(from) > size()) {
+                return null::get();
+            }
+            const size_t found = text.find(part, static_cast<size_t>(from));
+            return found == std::string_view::npos ? static_cast<object*>(null::get())
+                : m.heap().make_integer(static_cast<int64_t>(found));
+        }
+        case builtin_method::_has:
+        case builtin_method::_start_with:
+        case builtin_method::_end_with: {
+            check_count(name, argc, 1);
+            const std::string_view text(data(), size());
+            const std::string_view part = text_argument(name, args[0]);
+            bool found = false;
+            if (method == builtin_method::_has) {
+                found = text.find(part) != std::string_view::npos;
+            } else if (part.size() <= text.size()) {
+                found = text.substr(method == builtin_method::_start_with ? 0 : text.size() - part.size(),
+                    part.size()) == part;
+            }
+            return boolean::get(found);
+        }
+        case builtin_method::_slice: {
+            size_t start = 0, length = 0;
+            if (!tools::slice_range(args, argc, size(), start, length)) {
+                return null::get();
+            }
+            return new_string(m, std::string_view(data() + start, length));
+        }
+        case builtin_method::_split: {
+            if (argc > 1) {
+                tools::fail("split() takes at most 1 argument but %zu were given", argc);
+            }
+            const std::string_view text(data(), size());
+            const std::string_view separator = argc == 1 ? text_argument(name, args[0]) : std::string_view(" ");
+            list* parts = m.heap().make<list>();
+            const auto add = [&](std::string_view part) {
+                parts->append(new_string(m, part));
+                m.heap().account(sizeof(object*));
+            };
+            if (separator == " ") {
+                // At runs of white space, with no empty parts.
+                for (size_t at = text.find_first_not_of(SPACE); at != std::string_view::npos;) {
+                    const size_t end = text.find_first_of(SPACE, at);
+                    add(text.substr(at, end == std::string_view::npos ? end : end - at));
+                    at = text.find_first_not_of(SPACE, end);
+                }
+            } else if (separator.empty()) {
+                for (size_t i = 0; i < text.size(); ++i) {
+                    add(text.substr(i, 1));
+                }
+            } else {
+                std::vector<std::string_view> found;
+                size_t at = 0;
+                for (size_t end; (end = text.find(separator, at)) != std::string_view::npos; at = end + separator.size()) {
+                    found.push_back(text.substr(at, end - at));
+                }
+                found.push_back(text.substr(at));
+                // As in Ruby, the empty parts at the end are dropped.
+                while (!found.empty() && found.back().empty()) {
+                    found.pop_back();
+                }
+                for (const std::string_view part : found) {
+                    add(part);
+                }
+            }
+            return parts;
+        }
+        case builtin_method::_strip: {
+            check_count(name, argc, 0);
+            const std::string_view text(data(), size());
+            const size_t first = text.find_first_not_of(SPACE);
+            return new_string(m, first == std::string_view::npos ? std::string_view()
+                : text.substr(first, text.find_last_not_of(SPACE) - first + 1));
+        }
+        case builtin_method::_upcase:
+        case builtin_method::_downcase: {
+            check_count(name, argc, 0);
+            std::string text(data(), size());
+            const char from = method == builtin_method::_upcase ? 'a' : 'A';
+            const char to = method == builtin_method::_upcase ? 'A' : 'a';
+            for (char& c : text) {
+                if (c >= from && c <= from + 25) {
+                    c = static_cast<char>(c - from + to);
+                }
+            }
+            return new_string(m, text);
+        }
+        case builtin_method::_gsub: {
+            check_count(name, argc, 2);
+            const std::string_view text(data(), size());
+            const std::string_view part = text_argument(name, args[0]);
+            const std::string_view with = text_argument(name, args[1]);
+            std::string result;
+            const auto add = [&](std::string_view piece) {
+                if (piece.size() > MAX_GSUB - result.size()) {
+                    tools::fail("gsub() would make a string that is too large");
+                }
+                result += piece;
+            };
+            if (part.empty()) {
+                // Before every byte and at the end.
+                for (size_t i = 0; i < text.size(); ++i) {
+                    add(with);
+                    add(text.substr(i, 1));
+                }
+                add(with);
+            } else {
+                size_t at = 0;
+                for (size_t end; (end = text.find(part, at)) != std::string_view::npos; at = end + part.size()) {
+                    add(text.substr(at, end - at));
+                    add(with);
+                }
+                add(text.substr(at));
+            }
+            return new_string(m, result);
         }
         default:
             break;

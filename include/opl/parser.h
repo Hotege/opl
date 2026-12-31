@@ -101,6 +101,7 @@ namespace opl {
             _if,        // if          | condition, block, [condition, block]..., [else block]
                         //               (an odd child count means there is an else block)
             _while,     // while       | condition, block
+            _for,       // for         | name, expression, block
             _function,  // the name    | params, block (also a method of a class)
             _params,    // token after ( | name...
             _break,     // break       | (none)

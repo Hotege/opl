@@ -138,6 +138,8 @@ namespace opl {
                 case opcode::_load_boxed:
                 case opcode::_store_boxed:
                     return slot(read_u16(p + 1));
+                case opcode::_for_next:
+                    return slot(static_cast<size_t>(read_u16(p + 1)) + 1);
                 case opcode::_load_free:
                     return read_u16(p + 1) < free_count;
                 case opcode::_load_global:
@@ -256,6 +258,10 @@ namespace opl {
                     case opcode::_jump:
                         reach(position(read_u32(p + 1)), d);
                         break;
+                    case opcode::_for_next:
+                        reach(position(read_u32(p + 3)), d);    // pushes nothing
+                        reach(i + 1, after);
+                        break;
                     case opcode::_jump_if_false:
                     case opcode::_jump_if_true:
                         reach(position(read_u32(p + 1)), after);
@@ -293,6 +299,7 @@ namespace opl {
                 case opcode::_binary_const:
                 case opcode::_assign_const:
                 case opcode::_compare_const:
+                case opcode::_for_prep:
                     return 1;
                 case opcode::_binary:
                 case opcode::_assign_op:

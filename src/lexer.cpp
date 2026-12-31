@@ -88,6 +88,8 @@ namespace opl {
             { "while",    ltt::_while },
             { "continue", ltt::_continue },
             { "break",    ltt::_break },
+            { "for",      ltt::_for },
+            { "in",       ltt::_in },
             { "function", ltt::_function },
             { "return",   ltt::_return },
             { "end",      ltt::_end },

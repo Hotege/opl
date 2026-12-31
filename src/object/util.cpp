@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <opl/object/fixed.h>
+#include <opl/object/integer.h>
 #include <opl/object/string.h>
 #include <opl/vm.h>
 
@@ -35,6 +36,18 @@ namespace opl {
                 { "insert", builtin_method::_insert }, { "pop", builtin_method::_pop },
                 { "remove", builtin_method::_remove }, { "has", builtin_method::_has },
                 { "clear", builtin_method::_clear }, { "keys", builtin_method::_keys },
+                { "index", builtin_method::_index },
+                { "slice", builtin_method::_slice },
+                { "split", builtin_method::_split },
+                { "strip", builtin_method::_strip },
+                { "upcase", builtin_method::_upcase },
+                { "downcase", builtin_method::_downcase },
+                { "start_with", builtin_method::_start_with },
+                { "end_with", builtin_method::_end_with },
+                { "gsub", builtin_method::_gsub },
+                { "join", builtin_method::_join },
+                { "sort", builtin_method::_sort },
+                { "reverse", builtin_method::_reverse },
             };
             for (const auto& entry : TABLE) {
                 if (std::strcmp(name, entry.name) == 0) {
@@ -42,6 +55,26 @@ namespace opl {
                 }
             }
             return builtin_method::_none;
+        }
+        bool slice_range(object* const* args, size_t argc, size_t size, size_t& start, size_t& length) {
+            if (argc != 1 && argc != 2) {
+                fail("slice() takes 1 or 2 arguments but %zu were given", argc);
+            }
+            int64_t first = 0, count = 1;
+            if (!ops::to_integer(args[0], first) || (argc == 2 && !ops::to_integer(args[1], count))) {
+                fail("slice() takes integers");
+            }
+            const int64_t n = static_cast<int64_t>(size);
+            if (first < 0) {
+                first += n;
+            }
+            // slice(size) is null, slice(size, 1) is empty.
+            if (first < 0 || first > n || count < 0 || (argc == 1 && first == n)) {
+                return false;
+            }
+            start = static_cast<size_t>(first);
+            length = static_cast<size_t>(count < n - first ? count : n - first);
+            return true;
         }
         depth_guard::depth_guard(const char* what) {
             if (depth >= MAX_DEPTH) {

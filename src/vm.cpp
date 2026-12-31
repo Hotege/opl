@@ -794,6 +794,45 @@ namespace opl {
                         break;
                     }
 
+                    // ---- for loops ----
+                    case opcode::_for_prep: {
+                        object* x = stack[sp - 1];
+                        const object_type type = ops::type(x);
+                        if (type == object_type::_dict) {
+                            // A copy of the keys, so the body may change the dict.
+                            stack[sp - 1] = ops::call_method(m, x, "keys", nullptr, 0);
+                        } else if (type != object_type::_list && type != object_type::_string) {
+                            tools::fail("'%s' object cannot be used in 'for'", ops::type_name(x));
+                        }
+                        break;
+                    }
+                    case opcode::_for_next: {
+                        object** slots = &stack[f->base + read_u16(ip)];
+                        const uint8_t* target = f->body->bytes() + read_u32(ip + 2);
+                        ip += 6;
+                        int64_t at = 0;
+                        ops::to_integer(slots[1], at);
+                        const size_t i = static_cast<size_t>(at);
+                        // The size is asked every time: the body may change a list.
+                        object* item = nullptr;
+                        if (const list* l = object_cast<list>(slots[0])) {
+                            item = l->get(i);
+                        } else if (const string* text = object_cast<string>(slots[0])) {
+                            if (i < text->size()) {
+                                item = heap.make<string>(text->data() + i, size_t{ 1 });
+                            }
+                        } else {
+                            tools::fail("internal error: nothing to loop over");
+                        }
+                        if (item) {
+                            slots[1] = heap.make_integer(at + 1);
+                            stack[sp++] = item;
+                        } else {
+                            ip = target;
+                        }
+                        break;
+                    }
+
                     // ---- Jumps ----
                     case opcode::_jump: {
                         const uint8_t* target = f->body->bytes() + read_u32(ip);
